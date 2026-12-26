@@ -146,10 +146,11 @@ const MAP_HTML = `<!DOCTYPE html>
     }
     state.centerLat = (minLat + maxLat) / 2;
     state.centerLng = (minLng + maxLng) / 2;
-    const padX = Math.max(40, width * 0.16);
-    const padY = Math.max(40, height * 0.18);
+    const padX = Math.max(46, width * 0.16);
+    const padTop = Math.max(72, height * 0.24);
+    const padBottom = Math.max(42, height * 0.16);
     const spanW = Math.max(1, width - padX * 2);
-    const spanH = Math.max(1, height - padY * 2);
+    const spanH = Math.max(1, height - padTop - padBottom);
     let bestZ = 15;
     for (let z = 17; z >= 3; z -= 0.25) {
       const dx = Math.abs(lngToX(maxLng, z) - lngToX(minLng, z));
@@ -160,6 +161,9 @@ const MAP_HTML = `<!DOCTYPE html>
       }
     }
     state.zoom = Math.max(4, Math.min(16.5, bestZ));
+    // Offset vertical center slightly downward so top legend/pins have breathing room
+    const centerY = (latToY(minLat, state.zoom) + latToY(maxLat, state.zoom)) / 2 - (padTop - padBottom) / 2;
+    state.centerLat = Math.max(-85, Math.min(85, yToLat(centerY, state.zoom)));
     state.hasFitted = true;
     state.userPanned = false;
     render();

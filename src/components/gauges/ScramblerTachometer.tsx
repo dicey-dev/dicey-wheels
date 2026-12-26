@@ -75,6 +75,7 @@ export const ScramblerTachometer: React.FC<ScramblerTachometerProps> = ({
       ? colors.gold
       : colors.accent;
 
+  const scale = size / 240;
   return (
     <View style={[styles.wrapper, { width: size, height: size }]}>
       <Svg width={size} height={size}>
@@ -125,7 +126,7 @@ export const ScramblerTachometer: React.FC<ScramblerTachometerProps> = ({
             const deg = START_DEG + SWEEP_DEG * frac;
             const outer = polarToCartesian(cx, cy, radius - strokeWidth * 0.65, deg);
             const inner = polarToCartesian(cx, cy, radius - strokeWidth * 1.15, deg);
-            const labelPt = polarToCartesian(cx, cy, radius - strokeWidth * 1.85, deg);
+            const labelPt = polarToCartesian(cx, cy, radius - strokeWidth * 1.65, deg);
             const isRedTick = k * 1000 >= shiftLightRpm;
             return (
               <G key={k}>
@@ -182,24 +183,38 @@ export const ScramblerTachometer: React.FC<ScramblerTachometerProps> = ({
       </Svg>
 
       {/* Center Digital Readout */}
-      <View style={styles.centerOverlay} pointerEvents="none">
+      <View style={[styles.centerOverlay, { paddingBottom: Math.round(14 * scale) }]} pointerEvents="none">
         {isShiftZone && (
           <View style={styles.shiftPill}>
-            <Text style={styles.shiftText}>SHIFT</Text>
+            <Text style={[styles.shiftText, { fontSize: Math.max(8, Math.round(9 * scale)) }]}>SHIFT</Text>
           </View>
         )}
-        <Text style={styles.speedValue}>{displaySpeed}</Text>
-        <Text style={styles.speedUnit}>{speedUnitLabel(units).toUpperCase()}</Text>
+        <Text
+          style={[
+            styles.speedValue,
+            {
+              fontSize: Math.round(42 * scale),
+              lineHeight: Math.round(44 * scale),
+            },
+          ]}
+        >
+          {displaySpeed}
+        </Text>
+        <Text style={[styles.speedUnit, { fontSize: Math.max(9, Math.round(10 * scale)) }]}>
+          {speedUnitLabel(units).toUpperCase()}
+        </Text>
         <View style={styles.bottomRow}>
           <View style={styles.gearBadge}>
-            <Text style={styles.gearLabel}>G</Text>
-            <Text style={styles.gearValue}>{formatGear(gear)}</Text>
+            <Text style={[styles.gearLabel, { fontSize: Math.max(8, Math.round(9 * scale)) }]}>G</Text>
+            <Text style={[styles.gearValue, { fontSize: Math.max(10, Math.round(12 * scale)) }]}>
+              {formatGear(gear)}
+            </Text>
           </View>
           <View style={styles.rpmPill}>
-            <Text style={styles.rpmValue}>
+            <Text style={[styles.rpmValue, { fontSize: Math.max(10, Math.round(11 * scale)) }]}>
               {rpm !== null ? Math.round(rpm).toLocaleString() : '—'}
             </Text>
-            <Text style={styles.rpmUnit}>RPM</Text>
+            <Text style={[styles.rpmUnit, { fontSize: Math.max(8, Math.round(9 * scale)) }]}>RPM</Text>
           </View>
         </View>
       </View>
