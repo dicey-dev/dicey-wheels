@@ -92,6 +92,12 @@ describe('diagnostics', () => {
 
     const noData = new Elm327({ sendCommand: async () => 'NO DATA' });
     expect(await noData.readDtcs()).toEqual([]);
+
+    // Valid DTC bytes containing "7F03" inside a positive Mode 03 payload (P017F + P0301) must not throw
+    const validWith7F = new Elm327({
+      sendCommand: async cmd => (cmd === '03' ? '43 02 01 7F 03 01' : 'NO DATA'),
+    });
+    expect((await validWith7F.readDtcs()).map(d => d.code)).toEqual(['P017F', 'P0301']);
   });
 });
 

@@ -33,7 +33,7 @@ class ObdBluetoothModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("ObdBluetooth")
-    Events("onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick")
+    Events("onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick", "onObdPollTick")
 
     AsyncFunction("startRideService") { title: String, subtitle: String ->
       RideRecordingService.onLocationCallback = { sample ->
@@ -41,6 +41,9 @@ class ObdBluetoothModule : Module() {
       }
       RideRecordingService.onTickCallback = { ts ->
         sendEvent("onRideTick", mapOf("timestamp" to ts.toDouble()))
+      }
+      RideRecordingService.onObdPollCallback = { ts ->
+        sendEvent("onObdPollTick", mapOf("timestamp" to ts.toDouble()))
       }
       val intent = Intent(context, RideRecordingService::class.java).apply {
         action = RideRecordingService.ACTION_START
@@ -57,6 +60,7 @@ class ObdBluetoothModule : Module() {
     AsyncFunction("stopRideService") {
       RideRecordingService.onLocationCallback = null
       RideRecordingService.onTickCallback = null
+      RideRecordingService.onObdPollCallback = null
       runCatching { context.stopService(Intent(context, RideRecordingService::class.java)) }
     }
 
@@ -144,6 +148,7 @@ class ObdBluetoothModule : Module() {
     OnDestroy {
       RideRecordingService.onLocationCallback = null
       RideRecordingService.onTickCallback = null
+      RideRecordingService.onObdPollCallback = null
       runCatching { context.stopService(Intent(context, RideRecordingService::class.java)) }
       stopScan()
       active.getAndSet(null)?.close()

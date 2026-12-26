@@ -39,6 +39,14 @@ class RideRecordingService : Service() {
     }
   }
 
+  private val obdPollRunnable = object : Runnable {
+    override fun run() {
+      if (!running) return
+      onObdPollCallback?.invoke(System.currentTimeMillis())
+      handler.postDelayed(this, 350L)
+    }
+  }
+
   private val locationListener = object : LocationListener {
     override fun onLocationChanged(location: Location) {
       onLocationCallback?.invoke(
@@ -86,7 +94,9 @@ class RideRecordingService : Service() {
     if (!running) {
       running = true
       handler.removeCallbacks(tickRunnable)
+      handler.removeCallbacks(obdPollRunnable)
       handler.postDelayed(tickRunnable, 1000L)
+      handler.postDelayed(obdPollRunnable, 350L)
     }
 
     return START_STICKY
@@ -95,6 +105,7 @@ class RideRecordingService : Service() {
   override fun onDestroy() {
     running = false
     handler.removeCallbacks(tickRunnable)
+    handler.removeCallbacks(obdPollRunnable)
     stopNativeLocationUpdates()
     releaseWakeLock()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -219,5 +230,6 @@ class RideRecordingService : Service() {
 
     @Volatile var onLocationCallback: ((Map<String, Any?>) -> Unit)? = null
     @Volatile var onTickCallback: ((Long) -> Unit)? = null
+    @Volatile var onObdPollCallback: ((Long) -> Unit)? = null
   }
 }

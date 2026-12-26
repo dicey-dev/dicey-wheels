@@ -12,6 +12,7 @@ type Events = {
   onLog: { message: string };
   onBackgroundLocation: GpsSample;
   onRideTick: { timestamp: number };
+  onObdPollTick: { timestamp: number };
 };
 
 export interface ObdBluetoothModule {

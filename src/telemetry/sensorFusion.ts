@@ -274,7 +274,7 @@ export class SensorFusionEngine {
     this.accumulateDistance(speedKmh, position, nowMs);
     this.advanceClock(nowMs);
 
-    const rpm = this.readFreshObdNumber(obd, 'rpm', ['010C'], nowMs, OBD_FRESH_MS);
+    const rpm = this.readFreshObdNumber(obd, 'rpm', [{ pid: '010C', maxAgeMs: OBD_FRESH_MS }], nowMs);
     const extraPids = obd ? collectExtraPids(obd) : undefined;
     return {
       rideId: this.rideId,
@@ -290,16 +290,32 @@ export class SensorFusionEngine {
       gpsSpeedKmh,
       rpm,
       gear: this.gearEstimator.update(rpm, speed ? speedKmh : null, nowMs),
-      throttlePct: this.readFreshObdNumber(obd, 'throttlePct', ['0111', '0145'], nowMs, OBD_FRESH_MS),
-      engineLoadPct: this.readFreshObdNumber(obd, 'engineLoadPct', ['0104', '0143'], nowMs, OBD_FRESH_MS),
-      coolantTempC: this.readFreshObdNumber(obd, 'coolantTempC', ['0105'], nowMs, OBD_SLOW_FRESH_MS),
-      intakeTempC: this.readFreshObdNumber(obd, 'intakeTempC', ['010F'], nowMs, OBD_SLOW_FRESH_MS),
-      oilTempC: this.readFreshObdNumber(obd, 'oilTempC', ['015C'], nowMs, OBD_SLOW_FRESH_MS),
-      batteryVoltage: this.readFreshObdNumber(obd, 'batteryVoltage', ['0142'], nowMs, OBD_SLOW_FRESH_MS),
-      mapKpa: this.readFreshObdNumber(obd, 'mapKpa', ['010B'], nowMs, OBD_MEDIUM_FRESH_MS),
-      timingAdvanceDeg: this.readFreshObdNumber(obd, 'timingAdvanceDeg', ['010E'], nowMs, OBD_MEDIUM_FRESH_MS),
-      fuelLevelPct: this.readFreshObdNumber(obd, 'fuelLevelPct', ['012F'], nowMs, OBD_SLOW_FRESH_MS),
-      fuelRateLph: this.readFreshObdNumber(obd, 'fuelRateLph', ['015E'], nowMs, OBD_MEDIUM_FRESH_MS),
+      throttlePct: this.readFreshObdNumber(
+        obd,
+        'throttlePct',
+        [
+          { pid: '0111', maxAgeMs: OBD_FRESH_MS },
+          { pid: '0145', maxAgeMs: OBD_MEDIUM_FRESH_MS },
+        ],
+        nowMs
+      ),
+      engineLoadPct: this.readFreshObdNumber(
+        obd,
+        'engineLoadPct',
+        [
+          { pid: '0104', maxAgeMs: OBD_FRESH_MS },
+          { pid: '0143', maxAgeMs: OBD_SLOW_FRESH_MS },
+        ],
+        nowMs
+      ),
+      coolantTempC: this.readFreshObdNumber(obd, 'coolantTempC', [{ pid: '0105', maxAgeMs: OBD_SLOW_FRESH_MS }], nowMs),
+      intakeTempC: this.readFreshObdNumber(obd, 'intakeTempC', [{ pid: '010F', maxAgeMs: OBD_SLOW_FRESH_MS }], nowMs),
+      oilTempC: this.readFreshObdNumber(obd, 'oilTempC', [{ pid: '015C', maxAgeMs: OBD_SLOW_FRESH_MS }], nowMs),
+      batteryVoltage: this.readFreshObdNumber(obd, 'batteryVoltage', [{ pid: '0142', maxAgeMs: OBD_SLOW_FRESH_MS }], nowMs),
+      mapKpa: this.readFreshObdNumber(obd, 'mapKpa', [{ pid: '010B', maxAgeMs: OBD_MEDIUM_FRESH_MS }], nowMs),
+      timingAdvanceDeg: this.readFreshObdNumber(obd, 'timingAdvanceDeg', [{ pid: '010E', maxAgeMs: OBD_MEDIUM_FRESH_MS }], nowMs),
+      fuelLevelPct: this.readFreshObdNumber(obd, 'fuelLevelPct', [{ pid: '012F', maxAgeMs: OBD_SLOW_FRESH_MS }], nowMs),
+      fuelRateLph: this.readFreshObdNumber(obd, 'fuelRateLph', [{ pid: '015E', maxAgeMs: OBD_MEDIUM_FRESH_MS }], nowMs),
       accelMs2,
       accelG,
       lateralG: Math.tan((leanAngleDeg * Math.PI) / 180),
@@ -312,13 +328,12 @@ export class SensorFusionEngine {
   private readFreshObdNumber(
     obd: ObdSnapshot | null,
     field: SnapshotField,
-    pids: string[],
-    nowMs: number,
-    maxAgeMs: number
+    candidates: ReadonlyArray<{ pid: string; maxAgeMs: number }>,
+    nowMs: number
   ): number | null {
     const value = finiteOrNull(obd?.[field]);
     if (!obd || value === null) return null;
-    for (const pid of pids) {
+    for (const { pid, maxAgeMs } of candidates) {
       const reading = obd.rawReadings[pid];
       if (reading) {
         return nowMs - reading.timestamp <= maxAgeMs ? value : null;

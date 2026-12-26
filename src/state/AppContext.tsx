@@ -369,6 +369,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const tickSub = ObdBluetooth.addListener('onRideTick', ({ timestamp }) => {
       runFusionTick(timestamp || Date.now());
     });
+    const obdPollSub = ObdBluetooth.addListener('onObdPollTick', () => {
+      obdManager.triggerPollCycle();
+    });
     const interval = setInterval(() => {
       runFusionTick(Date.now());
     }, 1000);
@@ -377,6 +380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       clearInterval(interval);
       bgLocSub.remove();
       tickSub.remove();
+      obdPollSub.remove();
       void ObdBluetooth.stopRideService?.().catch(() => {});
     };
   }, [runFusionTick]);

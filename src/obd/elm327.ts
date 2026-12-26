@@ -109,8 +109,18 @@ function assertValidDtcResponse(mode: '03' | '07', raw: string): void {
   if (ELM_ERROR_RE.test(cleaned)) {
     throw new Error(`Adapter/ECU communication error (Mode ${mode}): ${cleaned}`);
   }
-  const compact = cleaned.replace(/\s+/g, '');
-  if (compact.includes(`7F${mode}`)) {
-    throw new Error(`ECU rejected DTC request (Mode ${mode}): ${cleaned}`);
+  for (const rawLine of cleaned.split(/[\r\n]+/)) {
+    let line = rawLine.replace(/\s+/g, '');
+    if (!line) continue;
+    // Strip optional CAN response ID (11-bit 7E8-7EF or 29-bit 18DAF1xx) and single-frame PCI byte
+    const idMatch = line.match(/^(?:7E[89A-F]|18DAF1[\dA-F]{2})/);
+    if (idMatch) {
+      line = line.slice(idMatch[0].length);
+      if (line.length % 2 === 1) line = line.slice(1);
+    }
+    if (/^0[3-7]7F/.test(line)) line = line.slice(2);
+    if (line.startsWith(`7F${mode}`)) {
+      throw new Error(`ECU rejected DTC request (Mode ${mode}): ${cleaned}`);
+    }
   }
 }

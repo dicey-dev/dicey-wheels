@@ -539,6 +539,25 @@ describe('SensorFusionEngine', () => {
     expect(engine.tick(T0 + 9000).rpm).toBeNull();
   });
 
+  it('applies tier-appropriate freshness TTLs to fallback throttle (0145) and load (0143) PIDs', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateObd(
+      obd({
+        timestamp: T0 + 5000,
+        speedKmh: 60,
+        throttlePct: 42,
+        engineLoadPct: 68,
+        rawReadings: {
+          '0145': reading('0145', 'Rel Throttle', 42, T0),
+          '0143': reading('0143', 'Abs Load', 68, T0),
+        },
+      })
+    );
+    const sample = engine.tick(T0 + 5000);
+    expect(sample.throttlePct).toBe(42);
+    expect(sample.engineLoadPct).toBe(68);
+  });
+
   it('keeps every parameter that has no column of its own', () => {
     const engine = new SensorFusionEngine(BIKE);
     engine.updateObd(

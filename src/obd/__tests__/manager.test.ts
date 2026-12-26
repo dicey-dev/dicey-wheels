@@ -232,3 +232,19 @@ test('invalidates cached RPM and speed when PID reads fail after ignition loss',
   expect(manager.getSnapshot().speedKmh).toBeNull();
   await manager.disconnect();
 });
+
+test('triggerPollCycle executes a fresh poll cycle without relying on setTimeout', async () => {
+  const { native, sendCommand, sim } = nativeStub();
+  let rpmHex = '410C1F40'; // 2000 RPM
+  sendCommand.mockImplementation(async cmd => {
+    if (cmd === '010C') return rpmHex;
+    return sim.sendCommand(cmd);
+  });
+  const manager = new ObdManager(native);
+  await manager.connect(device);
+  expect(manager.getSnapshot().rpm).toBe(2000);
+  rpmHex = '410C4E20'; // 5000 RPM
+  await manager.triggerPollCycle();
+  expect(manager.getSnapshot().rpm).toBe(5000);
+  await manager.disconnect();
+});

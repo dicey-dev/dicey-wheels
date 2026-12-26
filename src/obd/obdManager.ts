@@ -77,6 +77,9 @@ export class ObdManager {
   private elm: Elm327 | null = null;
   private generation = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  private pollGroups: ReturnType<typeof tiers> | null = null;
+  private pollTick = 0;
+  private pollingInFlight = false;
   private finishScan?: () => void;
   private subscriptions: { remove(): void }[] = [];
   private readonly states = new Signal<ObdConnectionState>();
@@ -195,7 +198,9 @@ export class ObdManager {
       this.ecuChanges.emit(ecu);
       this.setState('connected');
       this.log('info', `Connected to ${device.name} • ${ecu.supportedPids.length} PIDs`);
-      await this.poll(session, tiers(ecu.supportedPids), 0);
+      this.pollGroups = tiers(ecu.supportedPids);
+      this.pollTick = 0;
+      await this.poll(session, this.pollGroups, 0);
     } catch (e) {
       if (session !== this.generation) return;
       await this.fail(session, String(e));
@@ -203,52 +208,74 @@ export class ObdManager {
     }
   }
 
+  /**
+   * Drives a single poll cycle from an external background-capable scheduler (e.g. Android
+   * Foreground Service heartbeat) when JS setTimeout timers are suspended while backgrounded.
+   */
+  triggerPollCycle(): Promise<void> {
+    if (this.state !== 'connected' || this.pollingInFlight || !this.pollGroups) {
+      return Promise.resolve();
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const session = this.generation;
+    const groups = this.pollGroups;
+    const nextTick = this.pollTick;
+    return this.poll(session, groups, nextTick).catch(e => this.fail(session, String(e)));
+  }
+
   private async poll(session: number, groups: ReturnType<typeof tiers>, tick: number): Promise<void> {
     const { elm, device, ecu } = this;
-    if (session !== this.generation || !elm || !device || !ecu) return;
-    const { fast, medium, periodic, remaining } = groups;
-    const commands = [...fast];
-    if (device.transport === 'simulator' && tick === 0) commands.push(...medium, ...periodic, ...remaining);
-    else {
-      if (medium.length) commands.push(medium[tick % medium.length]);
-      if (periodic.length && tick % 2 === 0) commands.push(periodic[(tick / 2) % periodic.length]);
-      if (remaining.length) commands.push(remaining[tick % remaining.length]);
-    }
-    const readings = { ...this.snapshot.rawReadings };
-    let info = ecu;
-    for (const pid of commands) {
-      const reading = await elm.readPid(pid);
+    if (session !== this.generation || !elm || !device || !ecu || this.pollingInFlight) return;
+    this.pollingInFlight = true;
+    try {
+      const { fast, medium, periodic, remaining } = groups;
+      const commands = [...fast];
+      if (device.transport === 'simulator' && tick === 0) commands.push(...medium, ...periodic, ...remaining);
+      else {
+        if (medium.length) commands.push(medium[tick % medium.length]);
+        if (periodic.length && tick % 2 === 0) commands.push(periodic[(tick / 2) % periodic.length]);
+        if (remaining.length) commands.push(remaining[tick % remaining.length]);
+      }
+      const readings = { ...this.snapshot.rawReadings };
+      let info = ecu;
+      for (const pid of commands) {
+        const reading = await elm.readPid(pid);
+        if (session !== this.generation) return;
+        if (!reading) {
+          delete readings[pid];
+          continue;
+        }
+        readings[pid] = withExtrema(reading, readings[pid]);
+        if (pid === '0101') {
+          const status = parseInt(reading.rawHex.slice(0, 2), 16);
+          info = { ...info, milOn: !!(status & 128), dtcCount: status & 127 };
+        }
+      }
+      const now = Date.now();
+      for (const [pid, reading] of Object.entries(readings)) {
+        if (now - reading.timestamp > ttlForPid(pid)) {
+          delete readings[pid];
+        }
+      }
+      if (tick && tick % 20 === 0 && !readings['0142']) {
+        info = { ...info, batteryVoltage: await elm.readVoltage() };
+      }
       if (session !== this.generation) return;
-      if (!reading) {
-        delete readings[pid];
-        continue;
+      if (info !== ecu) {
+        this.ecu = info;
+        this.ecuChanges.emit(info);
       }
-      readings[pid] = withExtrema(reading, readings[pid]);
-      if (pid === '0101') {
-        const status = parseInt(reading.rawHex.slice(0, 2), 16);
-        info = { ...info, milOn: !!(status & 128), dtcCount: status & 127 };
+      this.snapshot = buildSnapshot(readings, device, info);
+      this.snapshots.emit(this.snapshot);
+      this.pollTick = tick + 1;
+      if (session === this.generation) {
+        this.timer = setTimeout(() => {
+          this.poll(session, groups, this.pollTick).catch(e => this.fail(session, String(e)));
+        }, device.transport === 'simulator' ? 100 : 20);
       }
-    }
-    const now = Date.now();
-    for (const [pid, reading] of Object.entries(readings)) {
-      if (now - reading.timestamp > ttlForPid(pid)) {
-        delete readings[pid];
-      }
-    }
-    if (tick && tick % 20 === 0 && !readings['0142']) {
-      info = { ...info, batteryVoltage: await elm.readVoltage() };
-    }
-    if (session !== this.generation) return;
-    if (info !== ecu) {
-      this.ecu = info;
-      this.ecuChanges.emit(info);
-    }
-    this.snapshot = buildSnapshot(readings, device, info);
-    this.snapshots.emit(this.snapshot);
-    if (session === this.generation) {
-      this.timer = setTimeout(() => {
-        this.poll(session, groups, tick + 1).catch(e => this.fail(session, String(e)));
-      }, device.transport === 'simulator' ? 100 : 20);
+    } finally {
+      this.pollingInFlight = false;
     }
   }
 
@@ -262,6 +289,10 @@ export class ObdManager {
 
   private async close() {
     clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pollGroups = null;
+    this.pollTick = 0;
+    this.pollingInFlight = false;
     this.subscriptions.splice(0).forEach(s => s.remove());
     const transport = this.transport;
     this.transport = this.elm = this.device = this.ecu = null;
