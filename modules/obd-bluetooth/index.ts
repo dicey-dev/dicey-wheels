@@ -1,10 +1,17 @@
 import type { EventSubscription } from 'expo-modules-core';
-import type { BluetoothDeviceInfo, ObdConnectionState, PermissionStatusReport } from '@/types';
+import type {
+  BluetoothDeviceInfo,
+  GpsSample,
+  ObdConnectionState,
+  PermissionStatusReport,
+} from '@/types';
 
 type Events = {
   onDeviceFound: BluetoothDeviceInfo;
   onConnectionState: { state: ObdConnectionState; message?: string };
   onLog: { message: string };
+  onBackgroundLocation: GpsSample;
+  onRideTick: { timestamp: number };
 };
 
 export interface ObdBluetoothModule {
@@ -16,6 +23,8 @@ export interface ObdBluetoothModule {
   disconnect(): Promise<void>;
   sendCommand(command: string, timeoutMs: number): Promise<string>;
   isConnected(): Promise<boolean>;
+  startRideService?(title: string, subtitle: string): Promise<void>;
+  stopRideService?(): Promise<void>;
   addListener<K extends keyof Events>(event: K, listener: (data: Events[K]) => void): EventSubscription;
 }
 
@@ -47,6 +56,8 @@ export const ObdBluetooth: ObdBluetoothModule = native ?? {
   async disconnect() {},
   sendCommand: unavailable,
   async isConnected() { return false; },
+  async startRideService() {},
+  async stopRideService() {},
   addListener() { return { remove() {} }; },
 };
 

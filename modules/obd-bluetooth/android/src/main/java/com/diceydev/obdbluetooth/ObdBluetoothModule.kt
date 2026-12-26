@@ -33,7 +33,32 @@ class ObdBluetoothModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("ObdBluetooth")
-    Events("onDeviceFound", "onConnectionState", "onLog")
+    Events("onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick")
+
+    AsyncFunction("startRideService") { title: String, subtitle: String ->
+      RideRecordingService.onLocationCallback = { sample ->
+        sendEvent("onBackgroundLocation", sample)
+      }
+      RideRecordingService.onTickCallback = { ts ->
+        sendEvent("onRideTick", mapOf("timestamp" to ts.toDouble()))
+      }
+      val intent = Intent(context, RideRecordingService::class.java).apply {
+        action = RideRecordingService.ACTION_START
+        putExtra(RideRecordingService.EXTRA_TITLE, title)
+        putExtra(RideRecordingService.EXTRA_SUBTITLE, subtitle)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+      } else {
+        context.startService(intent)
+      }
+    }
+
+    AsyncFunction("stopRideService") {
+      RideRecordingService.onLocationCallback = null
+      RideRecordingService.onTickCallback = null
+      runCatching { context.stopService(Intent(context, RideRecordingService::class.java)) }
+    }
 
     AsyncFunction("getPermissionStatus") {
       mapOf(
@@ -117,6 +142,9 @@ class ObdBluetoothModule : Module() {
     }
 
     OnDestroy {
+      RideRecordingService.onLocationCallback = null
+      RideRecordingService.onTickCallback = null
+      runCatching { context.stopService(Intent(context, RideRecordingService::class.java)) }
       stopScan()
       active.getAndSet(null)?.close()
       io.shutdownNow()

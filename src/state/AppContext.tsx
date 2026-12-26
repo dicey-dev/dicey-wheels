@@ -28,6 +28,7 @@ import {
 } from '@/types';
 import { DEFAULT_APP_SETTINGS } from '@/config/bikeProfile';
 import { obdManager } from '@/obd';
+import ObdBluetooth from '@modules/obd-bluetooth';
 import {
   createEmptyRideStats,
   RideRecorder,
@@ -142,6 +143,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   );
   const recorderRef = useRef<RideRecorder>(new RideRecorder(rideRepository));
   const locationSubRef = useRef<Location.LocationSubscription | null>(null);
+  const lastTickAtRef = useRef<number>(0);
 
   const refreshRides = useCallback(async () => {
     setRidesLoading(true);
@@ -326,39 +328,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, [recorderState, settings.keepScreenAwake]);
 
-  // 1 Hz live fusion + ride recording loop
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const now = Date.now();
-      const simGps = obdManager.getSimulatedGps();
-      const effectiveGps = simGps ?? gpsRef.current;
-      if (simGps) {
-        setGpsSample(simGps);
-        setGpsStatus('simulated');
-      }
-      const snap = obdSnapshotRef.current;
-      const effectiveObd = snap.connected ? snap : null;
-      const imu = imuRef.current;
+  // 1 Hz live fusion + ride recording loop (driven by foreground service heartbeat when recording, with JS interval fallback)
+  const runFusionTick = useCallback((now: number) => {
+    if (now - lastTickAtRef.current < 650) return;
+    lastTickAtRef.current = now;
 
-      const recorder = recorderRef.current;
-      if (recorder.getState() === 'recording') {
-        const sample = recorder.recordTick(effectiveObd, effectiveGps, imu, now);
-        if (sample) {
-          setLiveSample(sample);
-          setActiveRideSamples([...recorder.getSamples()]);
-          setActiveRideStats(recorder.getLiveStats());
-        }
-      } else {
-        liveFusionRef.current.updateObd(effectiveObd);
-        liveFusionRef.current.updateGps(effectiveGps);
-        liveFusionRef.current.updateImu(imu);
-        const preview = liveFusionRef.current.tick(now);
-        setLiveSample(preview);
+    const simGps = obdManager.getSimulatedGps();
+    const effectiveGps = simGps ?? gpsRef.current;
+    if (simGps) {
+      setGpsSample(simGps);
+      setGpsStatus('simulated');
+    }
+    const snap = obdSnapshotRef.current;
+    const effectiveObd = snap.connected ? snap : null;
+    const imu = imuRef.current;
+
+    const recorder = recorderRef.current;
+    if (recorder.getState() === 'recording') {
+      const sample = recorder.recordTick(effectiveObd, effectiveGps, imu, now);
+      if (sample) {
+        setLiveSample(sample);
+        setActiveRideSamples([...recorder.getSamples()]);
+        setActiveRideStats(recorder.getLiveStats());
       }
+    } else {
+      liveFusionRef.current.updateObd(effectiveObd);
+      liveFusionRef.current.updateGps(effectiveGps);
+      liveFusionRef.current.updateImu(imu);
+      const preview = liveFusionRef.current.tick(now);
+      setLiveSample(preview);
+    }
+  }, []);
+
+  useEffect(() => {
+    const bgLocSub = ObdBluetooth.addListener('onBackgroundLocation', (sample) => {
+      gpsRef.current = sample;
+      setGpsSample(sample);
+      setGpsStatus('locked');
+    });
+    const tickSub = ObdBluetooth.addListener('onRideTick', ({ timestamp }) => {
+      runFusionTick(timestamp || Date.now());
+    });
+    const interval = setInterval(() => {
+      runFusionTick(Date.now());
     }, 1000);
 
-    return () => clearInterval(interval);
-  }, []);
+    return () => {
+      clearInterval(interval);
+      bgLocSub.remove();
+      tickSub.remove();
+      void ObdBluetooth.stopRideService?.().catch(() => {});
+    };
+  }, [runFusionTick]);
 
   const connectDevice = useCallback(
     async (device: BluetoothDeviceInfo) => {
@@ -404,6 +425,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         bikeProfile: settingsRef.current.bikeProfile,
         isDemo,
       });
+      await ObdBluetooth.startRideService?.(
+        title?.trim() || 'Dicey Wheels — Recording Ride',
+        isDemo
+          ? 'Recording simulated Triumph Scrambler 400X telemetry'
+          : 'Capturing GPS & OBD-II bike telemetry'
+      ).catch((err) => {
+        console.warn('[AppProvider] Could not start ride foreground service', err);
+      });
       setRecorderState('recording');
       setActiveRideSamples([]);
       setActiveRideStats(createEmptyRideStats());
@@ -425,6 +454,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const stopRide = useCallback(
     async (titleOverride?: string): Promise<RideDetail | null> => {
       const detail = await recorderRef.current.stopRide(titleOverride);
+      await ObdBluetooth.stopRideService?.().catch(() => {});
       setRecorderState('idle');
       setActiveRideSamples([]);
       setActiveRideStats(createEmptyRideStats());
@@ -437,6 +467,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const discardActiveRide = useCallback(async () => {
     const rideId = recorderRef.current.getCurrentRideId();
     await recorderRef.current.stopRide();
+    await ObdBluetooth.stopRideService?.().catch(() => {});
     setRecorderState('idle');
     setActiveRideSamples([]);
     setActiveRideStats(createEmptyRideStats());

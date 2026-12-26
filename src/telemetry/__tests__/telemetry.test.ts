@@ -512,6 +512,33 @@ describe('SensorFusionEngine', () => {
     expect(engine.tick(T0 + 1000).speedKmh).toBeCloseTo(40, 0);
   });
 
+  it('rejects low-accuracy GPS fixes when deriving speed so bogus spikes do not inflate distance', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateGps(gps({ speedKmh: null, accuracyM: 400, latitude: 13.36, timestamp: T0 }));
+    engine.tick(T0);
+    // 0.002 deg latitude (~222 m) in 1 s would be ~800 km/h if not rejected
+    engine.updateGps(gps({ speedKmh: null, accuracyM: 400, latitude: 13.362, timestamp: T0 + 1000 }));
+    const sample = engine.tick(T0 + 1000);
+    expect(sample.latitude).toBeNull();
+    expect(sample.longitude).toBeNull();
+    expect(sample.gpsSpeedKmh).toBeNull();
+    expect(sample.speedKmh).toBe(0);
+    expect(sample.distanceKm).toBe(0);
+  });
+
+  it('clears stale RPM when 010C reading is older than OBD freshness threshold', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateObd(
+      obd({
+        timestamp: T0 + 9000,
+        speedKmh: 0,
+        rpm: 4000,
+        rawReadings: { '010C': reading('010C', 'RPM', 4000, T0) },
+      })
+    );
+    expect(engine.tick(T0 + 9000).rpm).toBeNull();
+  });
+
   it('keeps every parameter that has no column of its own', () => {
     const engine = new SensorFusionEngine(BIKE);
     engine.updateObd(

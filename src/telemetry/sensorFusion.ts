@@ -16,10 +16,21 @@ const GPS_SPEED_FRESH_MS = 5000;
 const GPS_POSITION_FRESH_MS = 10_000;
 const IMU_FRESH_MS = 1000;
 const MAX_POSITION_ERROR_M = 100;
+const MAX_DERIVED_GPS_SPEED_KMH = 300;
+const OBD_MEDIUM_FRESH_MS = 10_000;
+const OBD_SLOW_FRESH_MS = 45_000;
 /** Longest interval bridged by integrating speed; beyond it the straight-line GPS distance is used. */
 const MAX_INTEGRATION_GAP_MS = 5000;
 
 const SPEED_PID = '010D';
+
+function isUsableGpsPosition(gps: GpsSample | null): gps is GpsSample {
+  return (
+    gps !== null &&
+    hasValidPosition(gps) &&
+    (gps.accuracyM === null || gps.accuracyM <= MAX_POSITION_ERROR_M)
+  );
+}
 
 type SnapshotField = Exclude<
   keyof ObdSnapshot,
@@ -130,6 +141,7 @@ export class SensorFusionEngine {
   private rideId: string;
   private obd: ObdSnapshot | null = null;
   private gps: GpsSample | null = null;
+  private lastValidGps: GpsSample | null = null;
   private imu: ImuSample | null = null;
   /** Speed derived from consecutive fixes, for receivers that omit it. */
   private derivedGpsSpeedKmh: number | null = null;
@@ -151,6 +163,7 @@ export class SensorFusionEngine {
     this.rideId = rideId;
     this.obd = null;
     this.gps = null;
+    this.lastValidGps = null;
     this.imu = null;
     this.derivedGpsSpeedKmh = null;
     this.elapsedMs = 0;
@@ -181,20 +194,32 @@ export class SensorFusionEngine {
   }
 
   updateGps(gps: GpsSample | null): void {
-    const previous = this.gps;
-    if (gps && previous && gps.timestamp !== previous.timestamp) {
-      const hours = (gps.timestamp - previous.timestamp) / 3_600_000;
-      this.derivedGpsSpeedKmh =
-        hours > 0 && hours * 3_600_000 <= GPS_POSITION_FRESH_MS
-          ? haversineDistanceKm(
-              previous.latitude,
-              previous.longitude,
-              gps.latitude,
-              gps.longitude
-            ) / hours
-          : null;
-    }
     this.gps = gps;
+    if (!isUsableGpsPosition(gps)) {
+      this.derivedGpsSpeedKmh = null;
+      return;
+    }
+    const previous = this.lastValidGps;
+    if (previous && gps.timestamp !== previous.timestamp) {
+      const dtMs = gps.timestamp - previous.timestamp;
+      if (dtMs > 0 && dtMs <= GPS_POSITION_FRESH_MS) {
+        const derived =
+          haversineDistanceKm(
+            previous.latitude,
+            previous.longitude,
+            gps.latitude,
+            gps.longitude
+          ) /
+          (dtMs / 3_600_000);
+        this.derivedGpsSpeedKmh =
+          Number.isFinite(derived) && derived <= MAX_DERIVED_GPS_SPEED_KMH ? derived : null;
+      } else {
+        this.derivedGpsSpeedKmh = null;
+      }
+    } else if (!previous) {
+      this.derivedGpsSpeedKmh = null;
+    }
+    this.lastValidGps = gps;
   }
 
   updateImu(imu: ImuSample | null): void {
@@ -249,7 +274,7 @@ export class SensorFusionEngine {
     this.accumulateDistance(speedKmh, position, nowMs);
     this.advanceClock(nowMs);
 
-    const rpm = finiteOrNull(obd?.rpm);
+    const rpm = this.readFreshObdNumber(obd, 'rpm', ['010C'], nowMs, OBD_FRESH_MS);
     const extraPids = obd ? collectExtraPids(obd) : undefined;
     return {
       rideId: this.rideId,
@@ -265,16 +290,16 @@ export class SensorFusionEngine {
       gpsSpeedKmh,
       rpm,
       gear: this.gearEstimator.update(rpm, speed ? speedKmh : null, nowMs),
-      throttlePct: finiteOrNull(obd?.throttlePct),
-      engineLoadPct: finiteOrNull(obd?.engineLoadPct),
-      coolantTempC: finiteOrNull(obd?.coolantTempC),
-      intakeTempC: finiteOrNull(obd?.intakeTempC),
-      oilTempC: finiteOrNull(obd?.oilTempC),
-      batteryVoltage: finiteOrNull(obd?.batteryVoltage),
-      mapKpa: finiteOrNull(obd?.mapKpa),
-      timingAdvanceDeg: finiteOrNull(obd?.timingAdvanceDeg),
-      fuelLevelPct: finiteOrNull(obd?.fuelLevelPct),
-      fuelRateLph: finiteOrNull(obd?.fuelRateLph),
+      throttlePct: this.readFreshObdNumber(obd, 'throttlePct', ['0111', '0145'], nowMs, OBD_FRESH_MS),
+      engineLoadPct: this.readFreshObdNumber(obd, 'engineLoadPct', ['0104', '0143'], nowMs, OBD_FRESH_MS),
+      coolantTempC: this.readFreshObdNumber(obd, 'coolantTempC', ['0105'], nowMs, OBD_SLOW_FRESH_MS),
+      intakeTempC: this.readFreshObdNumber(obd, 'intakeTempC', ['010F'], nowMs, OBD_SLOW_FRESH_MS),
+      oilTempC: this.readFreshObdNumber(obd, 'oilTempC', ['015C'], nowMs, OBD_SLOW_FRESH_MS),
+      batteryVoltage: this.readFreshObdNumber(obd, 'batteryVoltage', ['0142'], nowMs, OBD_SLOW_FRESH_MS),
+      mapKpa: this.readFreshObdNumber(obd, 'mapKpa', ['010B'], nowMs, OBD_MEDIUM_FRESH_MS),
+      timingAdvanceDeg: this.readFreshObdNumber(obd, 'timingAdvanceDeg', ['010E'], nowMs, OBD_MEDIUM_FRESH_MS),
+      fuelLevelPct: this.readFreshObdNumber(obd, 'fuelLevelPct', ['012F'], nowMs, OBD_SLOW_FRESH_MS),
+      fuelRateLph: this.readFreshObdNumber(obd, 'fuelRateLph', ['015E'], nowMs, OBD_MEDIUM_FRESH_MS),
       accelMs2,
       accelG,
       lateralG: Math.tan((leanAngleDeg * Math.PI) / 180),
@@ -282,6 +307,24 @@ export class SensorFusionEngine {
       distanceKm: this.distanceKm,
       ...(extraPids ? { extraPids } : {}),
     };
+  }
+
+  private readFreshObdNumber(
+    obd: ObdSnapshot | null,
+    field: SnapshotField,
+    pids: string[],
+    nowMs: number,
+    maxAgeMs: number
+  ): number | null {
+    const value = finiteOrNull(obd?.[field]);
+    if (!obd || value === null) return null;
+    for (const pid of pids) {
+      const reading = obd.rawReadings[pid];
+      if (reading) {
+        return nowMs - reading.timestamp <= maxAgeMs ? value : null;
+      }
+    }
+    return value;
   }
 
   private readObdSpeed(obd: ObdSnapshot | null, nowMs: number): SpeedReading | null {

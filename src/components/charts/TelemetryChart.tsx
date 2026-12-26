@@ -124,7 +124,7 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
       }
     }
     if (raw.length === 0) {
-      return { pts: [], minV: 0, maxV: 1, avgV: 0 };
+      return { pts: [], dataMinV: 0, dataMaxV: 0, axisMinV: 0, axisMaxV: 1, avgV: 0 };
     }
 
     // Downsample to <= 160 points for smooth SVG paths
@@ -132,12 +132,12 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
     const step = raw.length > maxPts ? raw.length / maxPts : 1;
     const pts: Array<{ sampleIdx: number; value: number }> = [];
     let sum = 0;
-    let minV = Infinity;
-    let maxV = -Infinity;
+    let dataMinV = Infinity;
+    let dataMaxV = -Infinity;
     for (const item of raw) {
       sum += item.value;
-      if (item.value < minV) minV = item.value;
-      if (item.value > maxV) maxV = item.value;
+      if (item.value < dataMinV) dataMinV = item.value;
+      if (item.value > dataMaxV) dataMaxV = item.value;
     }
     for (let c = 0; c < raw.length; c += step) {
       pts.push(raw[Math.floor(c)]);
@@ -145,14 +145,17 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
     if (pts[pts.length - 1]?.sampleIdx !== raw[raw.length - 1].sampleIdx) {
       pts.push(raw[raw.length - 1]);
     }
+    let axisMinV = dataMinV;
+    let axisMaxV = dataMaxV;
     if (spec.zeroLine) {
-      minV = Math.min(minV, -1);
-      maxV = Math.max(maxV, 1);
+      axisMinV = Math.min(axisMinV, -1);
+      axisMaxV = Math.max(axisMaxV, 1);
     }
-    if (Math.abs(maxV - minV) < 1e-3) {
-      maxV = minV + 1;
+    if (Math.abs(axisMaxV - axisMinV) < 1e-3) {
+      axisMinV -= 0.5;
+      axisMaxV += 0.5;
     }
-    return { pts, minV, maxV, avgV: sum / raw.length };
+    return { pts, dataMinV, dataMaxV, axisMinV, axisMaxV, avgV: sum / raw.length };
   }, [samples, spec]);
 
   const plotW = Math.max(10, width - PAD_X * 2);
@@ -163,7 +166,7 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
     return PAD_X + (sampleIdx / (samples.length - 1)) * plotW;
   };
   const toY = (v: number) => {
-    const norm = (v - series.minV) / (series.maxV - series.minV);
+    const norm = (v - series.axisMinV) / (series.axisMaxV - series.axisMinV);
     return PAD_TOP + (1 - norm) * plotH;
   };
 
@@ -219,8 +222,8 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
             </Text>
           ) : (
             <Text style={styles.statsSub}>
-              MAX {spec.format(series.maxV)} · AVG {spec.format(series.avgV)} · MIN{' '}
-              {spec.format(series.minV)} {spec.unit}
+              MAX {spec.format(series.dataMaxV)} · AVG {spec.format(series.avgV)} · MIN{' '}
+              {spec.format(series.dataMinV)} {spec.unit}
             </Text>
           )}
         </View>

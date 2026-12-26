@@ -93,6 +93,7 @@ const MAP_HTML = `<!DOCTYPE html>
     points: [],
     pins: [],
     activeIdx: null,
+    activeMarker: null,
     followLatest: false,
     centerLat: 13.3702,
     centerLng: 77.6835,
@@ -260,9 +261,11 @@ const MAP_HTML = `<!DOCTYPE html>
       drawPinTag(sp.x, sp.y, pin.color, pin.label);
     }
 
-    // Active scrubbed marker or live rider position
+    // Active scrubbed marker (exact sample coords) or live rider position
     let marker = null;
-    if (state.activeIdx !== null) {
+    if (state.activeMarker) {
+      marker = worldToScreen(state.activeMarker.lat, state.activeMarker.lng);
+    } else if (state.activeIdx !== null) {
       let best = screenPts[0];
       let bestDist = Infinity;
       for (const sp of screenPts) {
@@ -456,6 +459,7 @@ const MAP_HTML = `<!DOCTYPE html>
     state.points = payload.points || [];
     state.pins = payload.pins || [];
     state.activeIdx = payload.activeIdx !== undefined ? payload.activeIdx : null;
+    state.activeMarker = payload.activeMarker || null;
     state.followLatest = !!payload.followLatest;
 
     if (state.points.length > 0) {
@@ -546,12 +550,28 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
     return list;
   }, [topSpeedEvent, maxAccelEvent, maxDecelEvent, units]);
 
+  const activeMarker = useMemo(() => {
+    if (activeSampleIndex === null) return null;
+    const s = samples[activeSampleIndex];
+    if (
+      s &&
+      s.latitude !== null &&
+      s.longitude !== null &&
+      Number.isFinite(s.latitude) &&
+      Number.isFinite(s.longitude)
+    ) {
+      return { lat: s.latitude, lng: s.longitude };
+    }
+    return null;
+  }, [samples, activeSampleIndex]);
+
   const pushState = () => {
     if (!readyRef.current || !webViewRef.current) return;
     const payload = JSON.stringify({
       points,
       pins,
       activeIdx: activeSampleIndex,
+      activeMarker,
       followLatest,
     });
     webViewRef.current.injectJavaScript(`window.__UPDATE_MAP__(${payload}); true;`);
@@ -559,7 +579,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
 
   useEffect(() => {
     pushState();
-  }, [points, pins, activeSampleIndex, followLatest]);
+  }, [points, pins, activeSampleIndex, activeMarker, followLatest]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
     if (!onSelectSampleIndex) return;

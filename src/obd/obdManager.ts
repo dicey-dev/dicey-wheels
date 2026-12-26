@@ -47,6 +47,17 @@ class Signal<T> {
 
 const slow = ['0105', '010F', '015C', '0146', '0142', '012F', '0133', '011F', '013C', '0101'];
 
+const FAST_TTL_MS = 3000;
+const MEDIUM_TTL_MS = 10_000;
+const SLOW_TTL_MS = 45_000;
+
+function ttlForPid(pid: string): number {
+  const priority = PID_REGISTRY[pid]?.priority;
+  if (priority === 'fast') return FAST_TTL_MS;
+  if (priority === 'medium') return MEDIUM_TTL_MS;
+  return SLOW_TTL_MS;
+}
+
 function tiers(pids: string[]) {
   const fast = pids.filter(pid => PID_REGISTRY[pid]?.priority === 'fast');
   const medium = pids.filter(pid => PID_REGISTRY[pid]?.priority === 'medium');
@@ -208,11 +219,20 @@ export class ObdManager {
     for (const pid of commands) {
       const reading = await elm.readPid(pid);
       if (session !== this.generation) return;
-      if (!reading) continue;
+      if (!reading) {
+        delete readings[pid];
+        continue;
+      }
       readings[pid] = withExtrema(reading, readings[pid]);
       if (pid === '0101') {
         const status = parseInt(reading.rawHex.slice(0, 2), 16);
         info = { ...info, milOn: !!(status & 128), dtcCount: status & 127 };
+      }
+    }
+    const now = Date.now();
+    for (const [pid, reading] of Object.entries(readings)) {
+      if (now - reading.timestamp > ttlForPid(pid)) {
+        delete readings[pid];
       }
     }
     if (tick && tick % 20 === 0 && !readings['0142']) {

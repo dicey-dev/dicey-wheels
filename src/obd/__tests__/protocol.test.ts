@@ -83,6 +83,16 @@ describe('diagnostics', () => {
     const elm = new Elm327({ sendCommand: async () => '7F 04 22' });
     expect(await elm.clearDtcs()).toBe(false);
   });
+  test('readDtcs rejects adapter and negative ECU responses instead of reporting zero codes', async () => {
+    const unable = new Elm327({ sendCommand: async () => 'UNABLE TO CONNECT' });
+    await expect(unable.readDtcs()).rejects.toThrow(/communication error/i);
+
+    const neg = new Elm327({ sendCommand: async () => '7F 03 11' });
+    await expect(neg.readDtcs()).rejects.toThrow(/rejected DTC request/i);
+
+    const noData = new Elm327({ sendCommand: async () => 'NO DATA' });
+    expect(await noData.readDtcs()).toEqual([]);
+  });
 });
 
 describe('adapter and vehicle identification', () => {

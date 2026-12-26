@@ -84,12 +84,33 @@ export class Elm327 {
   }
 
   async readDtcs(): Promise<DtcCode[]> {
-    const stored = decodeDtcs(await this.sendCommand('03', 4000));
-    const pending = decodeDtcs(await this.sendCommand('07', 4000), 'pending');
+    const rawStored = await this.sendCommand('03', 4000);
+    assertValidDtcResponse('03', rawStored);
+    const rawPending = await this.sendCommand('07', 4000);
+    assertValidDtcResponse('07', rawPending);
+    const stored = decodeDtcs(rawStored, 'stored');
+    const pending = decodeDtcs(rawPending, 'pending');
     return [...stored, ...pending];
   }
 
   async clearDtcs(): Promise<boolean> {
     return payloads('04', await this.sendCommand('04', 5000)).length > 0;
+  }
+}
+
+const ELM_ERROR_RE =
+  /\b(UNABLE TO CONNECT|BUS INIT(?:\.\.\.)?\s*ERROR|CAN ERROR|FB ERROR|DATA ERROR|BUFFER FULL|STOPPED|BUS BUSY|ACT ALERT|LV RESET|ERROR)\b|^\s*\?\s*$/;
+
+function assertValidDtcResponse(mode: '03' | '07', raw: string): void {
+  const cleaned = raw.toUpperCase().replace(/>/g, '').trim();
+  if (!cleaned) {
+    throw new Error(`No response from ECU reading DTCs (Mode ${mode})`);
+  }
+  if (ELM_ERROR_RE.test(cleaned)) {
+    throw new Error(`Adapter/ECU communication error (Mode ${mode}): ${cleaned}`);
+  }
+  const compact = cleaned.replace(/\s+/g, '');
+  if (compact.includes(`7F${mode}`)) {
+    throw new Error(`ECU rejected DTC request (Mode ${mode}): ${cleaned}`);
   }
 }

@@ -212,3 +212,23 @@ test('reads monitor bits and refreshes adapter voltage when PID 0142 is missing'
   expect(manager.getSnapshot().batteryVoltage).toBe(14.2);
   await manager.disconnect();
 });
+
+test('invalidates cached RPM and speed when PID reads fail after ignition loss', async () => {
+  const { native, sendCommand, sim } = nativeStub();
+  let ignitionOn = true;
+  sendCommand.mockImplementation(async cmd => {
+    if (!ignitionOn && (cmd === '010C' || cmd === '010D')) return 'NO DATA';
+    if (cmd === '010C') return '410C3E80'; // 4000 RPM
+    if (cmd === '010D') return '410D50';   // 80 km/h
+    return sim.sendCommand(cmd);
+  });
+  const manager = new ObdManager(native);
+  await manager.connect(device);
+  expect(manager.getSnapshot().rpm).toBe(4000);
+  expect(manager.getSnapshot().speedKmh).toBe(80);
+  ignitionOn = false;
+  await jest.advanceTimersByTimeAsync(100);
+  expect(manager.getSnapshot().rpm).toBeNull();
+  expect(manager.getSnapshot().speedKmh).toBeNull();
+  await manager.disconnect();
+});
