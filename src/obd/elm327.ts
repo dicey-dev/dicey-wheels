@@ -1,0 +1,95 @@
+import type { DtcCode, EcuInfo, PidReading } from '@/types';
+import { decodeDtcs } from './dtcCatalog';
+import { payloads } from './frames';
+import { decodeSupportedPidBitmask, mode01, parseObdHexResponse } from './pidRegistry';
+
+export interface ElmTransport {
+  sendCommand(command: string, timeoutMs: number): Promise<string>;
+  disconnect(): Promise<void>;
+}
+
+export function parseVoltage(response: string): number | null {
+  const match = response.match(/\b(\d+(?:\.\d+)?)\s*V\b/i);
+  return match ? Number(match[1]) : null;
+}
+
+export function parseMode09(pid: string, raw: string): string | null {
+  const chunks = payloads(pid, raw);
+  const chars = chunks.flatMap(chunk => chunk[0] < 32 ? chunk.slice(1) : chunk);
+  const value = chars.filter(b => b >= 32 && b <= 126).map(b => String.fromCharCode(b)).join('').trim();
+  return value || null;
+}
+
+export function parseVin(raw: string): string | null {
+  const vin = parseMode09('0902', raw);
+  return vin?.match(/[A-HJ-NPR-Z0-9]{17}/i)?.[0] ?? null;
+}
+
+function adapterText(raw: string, echo: string): string | null {
+  const text = raw.replace(/>/g, '').trim().replace(new RegExp('^' + echo + '\\s*', 'i'), '').trim();
+  return !text || /^(?:\?|NO DATA|ERROR|UNABLE TO CONNECT|STOPPED)/i.test(text) ? null : text;
+}
+
+export class Elm327 {
+  constructor(private readonly transport: Pick<ElmTransport, 'sendCommand'>) {}
+
+  sendCommand(command: string, timeoutMs = 1800): Promise<string> {
+    return this.transport.sendCommand(command.trim().toUpperCase(), timeoutMs);
+  }
+
+  async initialize(): Promise<EcuInfo> {
+    const adapterVersion = adapterText(await this.sendCommand('ATZ', 4000), 'ATZ');
+    for (const cmd of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATST32', 'ATSP0']) {
+      const reply = await this.sendCommand(cmd);
+      // Some clones lack adaptive timing and formatting options.
+      if (cmd === 'ATSP0' && !/OK/i.test(reply)) throw new Error('ELM327 protocol selection failed');
+    }
+    const supportedPids = await this.discoverSupportedPids();
+    if (!supportedPids.length) throw new Error('No ECU response. Check the ignition and OBD adapter.');
+    const protocol = adapterText(await this.sendCommand('ATDP'), 'ATDP');
+    const batteryVoltage = await this.readVoltage();
+    const vin = parseVin(await this.sendCommand('0902', 3000));
+    const calibrationId = parseMode09('0904', await this.sendCommand('0904', 3000));
+    const ecuName = parseMode09('090A', await this.sendCommand('090A', 3000));
+    const monitor = supportedPids.includes('0101') ? await this.readPid('0101') : null;
+    const status = parseInt(monitor?.rawHex.slice(0, 2) ?? '00', 16);
+    return { adapterVersion, protocol, batteryVoltage, supportedPids, vin, calibrationId, ecuName,
+      milOn: !!(status & 128), dtcCount: status & 127 };
+  }
+
+  async discoverSupportedPids(): Promise<string[]> {
+    const pids = new Set<string>();
+    for (let base = 0; base <= 0xa0; base += 32) {
+      const cmd = mode01(base);
+      const replies = payloads(cmd, await this.sendCommand(cmd, base === 0 ? 12000 : 3000));
+      let more = false;
+      for (const bytes of replies) {
+        if (bytes.length < 4) continue;
+        for (const pid of decodeSupportedPidBitmask(base, bytes)) {
+          if (pid === mode01(base + 32)) more = true;
+          else pids.add(pid);
+        }
+      }
+      if (!more) break;
+    }
+    return [...pids].sort();
+  }
+
+  async readPid(pid: string): Promise<PidReading | null> {
+    return parseObdHexResponse(pid, await this.sendCommand(pid));
+  }
+
+  async readVoltage(): Promise<number | null> {
+    return parseVoltage(await this.sendCommand('ATRV'));
+  }
+
+  async readDtcs(): Promise<DtcCode[]> {
+    const stored = decodeDtcs(await this.sendCommand('03', 4000));
+    const pending = decodeDtcs(await this.sendCommand('07', 4000), 'pending');
+    return [...stored, ...pending];
+  }
+
+  async clearDtcs(): Promise<boolean> {
+    return payloads('04', await this.sendCommand('04', 5000)).length > 0;
+  }
+}
