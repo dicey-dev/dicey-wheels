@@ -1,0 +1,4 @@
+# The root ignores generated Expo android projects. This library is source.
+!android/
+android/build/
+android/.gradle/
