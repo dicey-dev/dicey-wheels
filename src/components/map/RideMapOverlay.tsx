@@ -55,7 +55,7 @@ const MAP_HTML = `<!DOCTYPE html>
 <body>
 <canvas id="map"></canvas>
 <button id="fitBtn" class="hud-btn">FIT</button>
-<div class="attr">© OpenStreetMap · CARTO</div>
+<div class="attr">© OpenStreetMap contributors</div>
 <script>
 (function() {
   const canvas = document.getElementById('map');
@@ -119,10 +119,9 @@ const MAP_HTML = `<!DOCTYPE html>
     img.crossOrigin = 'anonymous';
     const entry = { img, loaded: false, failed: false };
     tileCache.set(key, entry);
-    const sub = ['a', 'b', 'c', 'd'][(wrappedX + y) % 4];
     img.onload = () => { entry.loaded = true; render(); };
     img.onerror = () => { entry.failed = true; };
-    img.src = 'https://' + sub + '.basemaps.cartocdn.com/dark_all/' + z + '/' + wrappedX + '/' + y + '.png';
+    img.src = 'https://tile.openstreetmap.org/' + z + '/' + wrappedX + '/' + y + '.png';
     return entry;
   }
 
@@ -192,6 +191,8 @@ const MAP_HTML = `<!DOCTYPE html>
     const endX = Math.floor((left + width) / tilePx);
     const startY = Math.floor(top / tilePx);
     const endY = Math.floor((top + height) / tilePx);
+    ctx.save();
+    ctx.filter = 'invert(100%) hue-rotate(180deg) brightness(86%) contrast(94%) saturate(60%)';
     for (let tx = startX; tx <= endX; tx++) {
       for (let ty = startY; ty <= endY; ty++) {
         const entry = getTile(zInt, tx, ty);
@@ -202,6 +203,7 @@ const MAP_HTML = `<!DOCTYPE html>
         }
       }
     }
+    ctx.restore();
   }
 
   function drawRoute() {
