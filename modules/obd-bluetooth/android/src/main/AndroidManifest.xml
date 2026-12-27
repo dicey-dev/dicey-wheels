@@ -18,7 +18,8 @@
     <service
       android:name="com.diceydev.obdbluetooth.TelemetryOverlayService"
       android:enabled="true"
-      android:exported="false" />
+      android:exported="false"
+      android:foregroundServiceType="connectedDevice|dataSync" />
     <service
       android:name="com.diceydev.obdbluetooth.RideRecordingService"
       android:enabled="true"

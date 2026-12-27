@@ -1,7 +1,14 @@
 package com.diceydev.obdbluetooth
 
+import android.Manifest.permission
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -90,7 +97,20 @@ class TelemetryOverlayService : Service() {
     }
   }
 
-  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    ensureOverlayChannel()
+    val notification = buildOverlayNotification()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(OVERLAY_NOTIFICATION_ID, notification, resolveOverlayServiceTypes())
+    } else {
+      startForeground(OVERLAY_NOTIFICATION_ID, notification)
+    }
+    if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    return START_STICKY
+  }
 
   override fun onDestroy() {
     main.removeCallbacks(pulse)
@@ -98,8 +118,62 @@ class TelemetryOverlayService : Service() {
       instance = null
       runCatching { windows.removeView(pill) }
     }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+    } else {
+      @Suppress("DEPRECATION")
+      stopForeground(true)
+    }
     onClosedCallback?.invoke()
     super.onDestroy()
+  }
+
+  private fun resolveOverlayServiceTypes(): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+    val hasBtConnect = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+      checkSelfPermission(permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    return if (hasBtConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+      else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+  }
+
+  private fun ensureOverlayChannel() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    if (manager.getNotificationChannel(OVERLAY_CHANNEL_ID) != null) return
+    val channel = NotificationChannel(
+      OVERLAY_CHANNEL_ID,
+      "Floating Telemetry HUD",
+      NotificationManager.IMPORTANCE_LOW
+    ).apply {
+      description = "Keeps the floating speed, gear, and RPM overlay active over navigation apps."
+      setShowBadge(false)
+    }
+    manager.createNotificationChannel(channel)
+  }
+
+  @Suppress("DEPRECATION")
+  private fun buildOverlayNotification(): Notification {
+    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+    val pendingIntent = launchIntent?.let {
+      PendingIntent.getActivity(
+        this, 10, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+    }
+    val iconRes = applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_menu_compass
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(this, OVERLAY_CHANNEL_ID)
+    } else {
+      Notification.Builder(this)
+    }
+    return builder
+      .setContentTitle("Dicey Wheels HUD Active")
+      .setContentText("Floating telemetry overlay running")
+      .setSmallIcon(iconRes)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setCategory(Notification.CATEGORY_SERVICE)
+      .apply { if (pendingIntent != null) setContentIntent(pendingIntent) }
+      .build()
   }
 
   private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
@@ -262,6 +336,8 @@ class TelemetryOverlayService : Service() {
   }
 
   companion object {
+    private const val OVERLAY_CHANNEL_ID = "dicey_floating_hud"
+    private const val OVERLAY_NOTIFICATION_ID = 4003
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var instance: TelemetryOverlayService? = null
     @Volatile var onPulseCallback: ((Long, Boolean) -> Unit)? = null

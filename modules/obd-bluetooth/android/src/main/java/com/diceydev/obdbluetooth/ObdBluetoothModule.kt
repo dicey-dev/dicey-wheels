@@ -101,7 +101,12 @@ class ObdBluetoothModule : Module() {
 
     AsyncFunction("showOverlay") {
       canDrawOverlays() && runCatching {
-        context.startService(Intent(context, TelemetryOverlayService::class.java)) != null
+        val intent = Intent(context, TelemetryOverlayService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent) != null
+        } else {
+          context.startService(intent) != null
+        }
       }.getOrDefault(false)
     }
 

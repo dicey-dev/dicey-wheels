@@ -26,7 +26,9 @@ const MAX_POSITION_ERROR_M = 100;
 const MAX_GPS_SPEED_KMH = 220;
 const MAX_SPEED_ERROR_M = 50;
 const GPS_JUMP_KMH = 35;
-const GPS_JUMP_WINDOW_MS = 1500;
+/** Max plausible motorcycle acceleration on GPS (~7.8 m/s^2 = 28 km/h per second). */
+const MAX_GPS_ACCEL_KMH_PER_S = 28;
+const GPS_CONFIRM_WINDOW_MS = 4000;
 const OBD_MEDIUM_FRESH_MS = 10_000;
 const OBD_SLOW_FRESH_MS = 45_000;
 /** Longest interval bridged by integrating speed; beyond it the straight-line GPS distance is used. */
@@ -279,11 +281,16 @@ export class SensorFusionEngine {
 
     const reading: SpeedReading = { source: 'gps', speedKmh, measuredAtMs: gps.timestamp };
     const previous = this.acceptedGps;
-    const recentPending = pending && gps.timestamp - pending.measuredAtMs <= GPS_JUMP_WINDOW_MS;
+    const recentPending = pending && gps.timestamp - pending.measuredAtMs <= GPS_CONFIRM_WINDOW_MS;
     const confirmed = recentPending && Math.abs(speedKmh - pending.speedKmh) <= GPS_JUMP_KMH;
+    const dtMs = previous ? gps.timestamp - previous.measuredAtMs : 0;
+    const withinFreshInterval = dtMs > 0 && dtMs <= GPS_POSITION_FRESH_MS;
+    const maxPlausibleDelta = Math.max(GPS_JUMP_KMH, MAX_GPS_ACCEL_KMH_PER_S * (dtMs / 1000));
     if (
-      previous && speedKmh - previous.speedKmh > GPS_JUMP_KMH && !confirmed &&
-      (gps.timestamp - previous.measuredAtMs <= GPS_JUMP_WINDOW_MS || recentPending)
+      previous &&
+      !confirmed &&
+      speedKmh - previous.speedKmh > maxPlausibleDelta &&
+      (withinFreshInterval || recentPending)
     ) {
       this.pendingGps = reading;
       // Hold the last good fix (including its timestamp) until another fix confirms the jump.
@@ -307,6 +314,11 @@ export class SensorFusionEngine {
   /** Inspect current motion without advancing time, distance, or consuming inter-tick peaks. */
   currentSpeedKmh(nowMs: number): number {
     return this.speeds(nowMs).speed?.speedKmh ?? 0;
+  }
+
+  /** Returns measured speed when a fresh source is available, or null when motion is unknown. */
+  currentMeasuredSpeedKmh(nowMs: number): number | null {
+    return this.speeds(nowMs).speed?.speedKmh ?? null;
   }
 
   updateHeartRate(bpm: number | null, timestampMs = Date.now()): void {

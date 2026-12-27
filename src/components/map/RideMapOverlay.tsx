@@ -37,6 +37,7 @@ export interface RideMapOverlayProps {
   maxDecelEvent?: PeakEvent | null;
   showLegend?: boolean;
   showStylePicker?: boolean;
+  topControlsOffset?: number;
   onExpandPress?: () => void;
   onSelectSampleIndex?: (index: number) => void;
 }
@@ -597,6 +598,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
   maxDecelEvent = null,
   showLegend = true,
   showStylePicker = true,
+  topControlsOffset = 10,
   onExpandPress,
   onSelectSampleIndex,
 }) => {
@@ -749,7 +751,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
       )}
 
       {(showStylePicker || onExpandPress) && (
-        <View style={styles.topRightActions}>
+        <View style={[styles.topRightActions, { top: topControlsOffset }]}>
           {showStylePicker && (
             <Pressable
               onPress={() => setStyleMenuOpen((o) => !o)}
@@ -779,7 +781,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
       )}
 
       {styleMenuOpen && (
-        <View style={styles.stylePopover}>
+        <View style={[styles.stylePopover, { top: topControlsOffset + 42 }]}>
           {STYLE_OPTIONS.map((opt) => {
             const active = effectiveStyle === opt.id;
             return (

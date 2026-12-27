@@ -112,6 +112,7 @@ export const FullScreenMapModal: React.FC<FullScreenMapModalProps> = ({
           borderless
           showLegend={false}
           showStylePicker
+          topControlsOffset={46}
         />
 
         {/* Floating top bar */}

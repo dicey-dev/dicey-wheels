@@ -767,6 +767,26 @@ describe('calibrated fusion', () => {
     expect(raw.speedKmh).toBe(100);
   });
 
+  it('rejects a 50 -> 165 km/h GPS spike across a 2-second interval and accepts a confirmed increase', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateGps(gps({ speedKmh: 50, timestamp: T0 }));
+    expect(engine.tick(T0).speedKmh).toBe(50);
+
+    // 2s later: +115 km/h jump exceeds plausible acceleration (~56 km/h over 2s) -> rejected
+    engine.updateGps(gps({ speedKmh: 165, timestamp: T0 + 2000 }));
+    expect(engine.tick(T0 + 2000).speedKmh).toBe(50);
+
+    // Back to normal speed
+    engine.updateGps(gps({ speedKmh: 54, timestamp: T0 + 4000 }));
+    expect(engine.tick(T0 + 4000).speedKmh).toBe(54);
+
+    // Confirmed jump over 2s: first fix held, second fix within 4s confirms it
+    engine.updateGps(gps({ speedKmh: 120, timestamp: T0 + 6000 }));
+    expect(engine.tick(T0 + 6000).speedKmh).toBe(54);
+    engine.updateGps(gps({ speedKmh: 124, timestamp: T0 + 8000 }));
+    expect(engine.tick(T0 + 8000).speedKmh).toBe(124);
+  });
+
   it('rejects a GPS spike even if the same fix is replayed and accepts a confirmed increase', () => {
     const engine = new SensorFusionEngine(BIKE);
     const speeds = [50, 165, 52, 100, 102];
@@ -921,6 +941,34 @@ describe('RideRecorder', () => {
     }
     expect(tick(recorder, 4, 6)).toBeNull();
     expect(tick(recorder, 5, 6)?.speedKmh).toBe(6);
+  });
+
+  it('does not auto-pause when both OBD and GPS speed sources expire (signal outage)', async () => {
+    const recorder = new RideRecorder(new MemoryStore());
+    await recorder.startRide({
+      nowMs: T0,
+      autoPauseEnabled: true,
+      autoPauseSpeedKmh: 3,
+      autoPauseDelaySec: 8,
+    });
+    // Initial valid moving fix at 60 km/h
+    const fix = gps({ speedKmh: 60, timestamp: T0 });
+    expect(recorder.recordTick(null, fix, null, T0)?.speedKmh).toBe(60);
+
+    // Next 20 seconds: no new GPS or OBD updates (tunnel / disconnect) -> must NOT auto-pause
+    for (let sec = 1; sec <= 20; sec++) {
+      recorder.recordTick(null, fix, null, T0 + sec * 1000);
+    }
+    expect(recorder.getState()).toBe('recording');
+    expect(recorder.getPauseReason()).toBeNull();
+
+    // Actual measured standstill (0 km/h) for 8s DOES auto-pause
+    for (let sec = 21; sec <= 29; sec++) {
+      const ts = T0 + sec * 1000;
+      recorder.recordTick(null, gps({ speedKmh: 0, timestamp: ts }), null, ts);
+    }
+    expect(recorder.getState()).toBe('paused');
+    expect(recorder.getPauseReason()).toBe('auto');
   });
 
   it('runs a full ride, excluding paused time and distance', async () => {

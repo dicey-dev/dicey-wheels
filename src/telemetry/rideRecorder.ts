@@ -217,8 +217,10 @@ export class RideRecorder {
     if (heartRateBpm !== undefined) this.engine.updateHeartRate(heartRateBpm, heartRateTimestampMs);
     const { enabled, speedKmh, delaySec } = this.autoPause;
     const resumeSpeed = Math.max(5, speedKmh + 2);
+    const measuredSpeed = this.engine.currentMeasuredSpeedKmh(nowMs);
     if (this.pauseReason === 'auto') {
-      this.movingTicks = this.engine.currentSpeedKmh(nowMs) >= resumeSpeed ? this.movingTicks + 1 : 0;
+      this.movingTicks =
+        measuredSpeed !== null && measuredSpeed >= resumeSpeed ? this.movingTicks + 1 : 0;
       if (this.movingTicks < 2) return null;
       this.resumeRide(nowMs);
     }
@@ -227,8 +229,8 @@ export class RideRecorder {
     this.samples.push(sample);
     this.pending.push(sample);
 
-    if (sample.speedKmh >= resumeSpeed) this.hasMovedOnce = true;
-    if (enabled && this.hasMovedOnce && sample.speedKmh < speedKmh) {
+    if (measuredSpeed !== null && sample.speedKmh >= resumeSpeed) this.hasMovedOnce = true;
+    if (enabled && this.hasMovedOnce && measuredSpeed !== null && sample.speedKmh < speedKmh) {
       this.stationarySinceMs ??= nowMs;
       if (nowMs - this.stationarySinceMs >= delaySec * 1000) this.pause('auto', nowMs);
     } else {

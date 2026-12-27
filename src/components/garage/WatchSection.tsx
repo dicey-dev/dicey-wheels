@@ -82,9 +82,11 @@ export const WatchSection = memo(function WatchSection({
       ) : (
         <View style={styles.finder}>
           <Text style={styles.hint}>
-            {watchState === 'connecting' ? 'Connecting to your watch…'
-              : watchState === 'error' ? 'The watch link dropped. Wake the watch and scan again.'
-              : 'Adds live heart rate, training zone and calories to your rides.'}
+            {watchState === 'connecting'
+              ? 'Connecting to your watch…'
+              : watchState === 'error'
+                ? 'Watch heart-rate link dropped. Make sure a BLE Heart Rate (0x180D) broadcaster is active on your watch, then scan again.'
+                : 'Wrist controls mirror automatically to any paired Galaxy Watch 7 / Wear OS watch. For live heart rate & calories, start a BLE Heart Rate (0x180D) broadcaster on your watch (e.g. HR Broadcaster / Heart for Bluetooth on Wear OS, or Broadcast HR on Garmin/Polar) before scanning.'}
           </Text>
           {(scanning || discoveredWatches.length > 0) && (
             <View>
@@ -97,7 +99,9 @@ export const WatchSection = memo(function WatchSection({
             </View>
           )}
           {searched && !scanning && discoveredWatches.length === 0 && (
-            <Text style={styles.hint}>No watches found. Keep the watch awake, close by and with Bluetooth on.</Text>
+            <Text style={styles.hint}>
+              No BLE heart-rate watches found. Ordinary Bluetooth pairing does not advertise BLE HR (0x180D) — open a heart-rate broadcaster app on Galaxy Watch 7 (such as HR Broadcaster or Heart for Bluetooth) and scan again.
+            </Text>
           )}
           <ActionButton label={scanning ? 'Stop scan' : 'Scan BLE watches'} busy={busy}
             onPress={() => scanning ? void stopWatchScan().catch(() => {}) : void scan()} />
