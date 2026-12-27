@@ -1,9 +1,19 @@
-import { AppSettings, BikeProfile, UnitSystem } from '@/types';
+import {
+  AppSettings,
+  BikeProfile,
+  CalibrationOffsets,
+  ObdSnapshot,
+  UnitSystem,
+} from '@/types';
 
 /**
  * 2025 Triumph Scrambler 400X (398.15cc TR-series single, Euro 5+ Bosch ECU)
- * Factory transmission & tire parameters used for RPM/Speed gear estimation
- * and cockpit redline / shift-light indicators.
+ * Verified official Triumph Owner's Handbook / Service Manual drivetrain ratios:
+ * - Primary drive: 88/31 = 2.839:1
+ * - Final drive: 43T/14T = 3.071:1 (Scrambler 400X; Speed 400 uses 43/15)
+ * - Internal gears: 1st 34/12 (2.833), 2nd 29/15 (1.933), 3rd 27/19 (1.421),
+ *   4th 24/21 (1.143), 5th 22/23 (0.957), 6th 21/25 (0.840)
+ * - Rear tire: 140/80-17 Metzeler Karoo Street (~2.03m loaded rolling circumference)
  */
 export const SCRAMBLER_400X_PROFILE: BikeProfile = {
   id: 'triumph-scrambler-400x-2025',
@@ -17,10 +27,19 @@ export const SCRAMBLER_400X_PROFILE: BikeProfile = {
   idleRpm: 1450,
   maxSpeedKmh: 165,
   fuelTankLiters: 13.0,
-  primaryRatio: 2.517, // 73 / 29
-  finalDriveRatio: 3.071, // 43T / 14T (Scrambler 400X factory sprocket ratio)
-  gearRatios: [3.0, 2.0, 1.5, 1.2, 1.0, 0.857],
-  rearTireCircumferenceM: 2.06, // 140/80-17 Metzeler Karoo Street
+  primaryRatio: 2.839,
+  finalDriveRatio: 3.071,
+  gearRatios: [2.833, 1.933, 1.421, 1.143, 0.957, 0.84],
+  rearTireCircumferenceM: 2.03,
+};
+
+export const DEFAULT_CALIBRATION_OFFSETS: CalibrationOffsets = {
+  speedSource: 'auto',
+  speedScalePct: 0,
+  speedOffsetKmh: 0,
+  rpmOffset: 0,
+  coolantOffsetC: 0,
+  voltageOffsetV: 0,
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -29,8 +48,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lastDeviceName: null,
   lastDeviceTransport: null,
   autoReconnect: true,
+  autoPauseEnabled: true,
+  autoPauseSpeedKmh: 3.0,
+  autoPauseDelaySec: 8,
+  mapStyle: 'dark',
   keepScreenAwake: true,
   shiftLightEnabled: true,
+  calibration: DEFAULT_CALIBRATION_OFFSETS,
   bikeProfile: SCRAMBLER_400X_PROFILE,
 };
 
@@ -38,6 +62,47 @@ export const KMH_TO_MPH = 0.621371;
 export const KM_TO_MI = 0.621371;
 export const M_TO_FT = 3.28084;
 export const GRAVITY_MS2 = 9.80665;
+
+export function applySpeedCalibration(
+  rawSpeedKmh: number | null,
+  cal: CalibrationOffsets = DEFAULT_CALIBRATION_OFFSETS
+): number | null {
+  if (rawSpeedKmh === null || !Number.isFinite(rawSpeedKmh)) return null;
+  if (rawSpeedKmh < 0.5) return 0;
+  const scaled = rawSpeedKmh * (1 + cal.speedScalePct / 100) + cal.speedOffsetKmh;
+  return Math.max(0, scaled);
+}
+
+export function applyCalibrationToSnapshot(
+  snapshot: ObdSnapshot,
+  cal: CalibrationOffsets = DEFAULT_CALIBRATION_OFFSETS
+): ObdSnapshot {
+  if (
+    cal.speedScalePct === 0 &&
+    cal.speedOffsetKmh === 0 &&
+    cal.rpmOffset === 0 &&
+    cal.coolantOffsetC === 0 &&
+    cal.voltageOffsetV === 0
+  ) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    speedKmh: applySpeedCalibration(snapshot.speedKmh, cal),
+    rpm:
+      snapshot.rpm !== null && Number.isFinite(snapshot.rpm)
+        ? Math.max(0, snapshot.rpm + cal.rpmOffset)
+        : snapshot.rpm,
+    coolantTempC:
+      snapshot.coolantTempC !== null && Number.isFinite(snapshot.coolantTempC)
+        ? snapshot.coolantTempC + cal.coolantOffsetC
+        : snapshot.coolantTempC,
+    batteryVoltage:
+      snapshot.batteryVoltage !== null && Number.isFinite(snapshot.batteryVoltage)
+        ? Math.max(0, snapshot.batteryVoltage + cal.voltageOffsetV)
+        : snapshot.batteryVoltage,
+  };
+}
 
 export function convertSpeed(kmh: number, units: UnitSystem): number {
   return units === 'imperial' ? kmh * KMH_TO_MPH : kmh;

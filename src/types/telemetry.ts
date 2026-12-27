@@ -2,6 +2,42 @@ export type UnitSystem = 'metric' | 'imperial';
 
 export type HeatmapMetric = 'speed' | 'rpm' | 'accel' | 'throttle' | 'lean' | 'coolant';
 
+export type MapStyleId = 'dark' | 'streets' | 'satellite' | 'terrain';
+
+export type SpeedSourcePreference = 'auto' | 'obd' | 'gps';
+
+export type PauseReason = 'manual' | 'auto' | null;
+
+export interface CalibrationOffsets {
+  /** Preferred speed source: 'auto' uses calibrated OBD when fresh, else GPS. */
+  speedSource: SpeedSourcePreference;
+  /** Multiplicative speed calibration in percent (e.g. -5 lowers displayed speed by 5%). */
+  speedScalePct: number;
+  /** Additive speed offset in km/h applied after scaling. */
+  speedOffsetKmh: number;
+  /** Additive RPM offset (rpm). */
+  rpmOffset: number;
+  /** Additive coolant temperature offset (°C). */
+  coolantOffsetC: number;
+  /** Additive battery voltage offset (V). */
+  voltageOffsetV: number;
+}
+
+export interface OverlayTelemetryPayload {
+  speedText: string;
+  speedUnit: string;
+  gearText: string;
+  rpm: number;
+  redlineRpm: number;
+  shiftLightRpm: number;
+  coolantText: string;
+  accelText: string;
+  recording: boolean;
+  autoPaused: boolean;
+  durationText: string;
+  connected: boolean;
+}
+
 export interface BikeProfile {
   id: string;
   name: string;
@@ -143,7 +179,12 @@ export interface AppSettings {
   lastDeviceName: string | null;
   lastDeviceTransport: 'classic' | 'ble' | 'simulator' | null;
   autoReconnect: boolean;
+  autoPauseEnabled: boolean;
+  autoPauseSpeedKmh: number;
+  autoPauseDelaySec: number;
+  mapStyle: MapStyleId;
   keepScreenAwake: boolean;
   shiftLightEnabled: boolean;
+  calibration: CalibrationOffsets;
   bikeProfile: BikeProfile;
 }
