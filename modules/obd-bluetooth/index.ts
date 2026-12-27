@@ -3,10 +3,14 @@ import type {
   BluetoothDeviceInfo,
   GpsSample,
   ObdConnectionState,
+  OverlayTelemetryPayload,
   PermissionStatusReport,
 } from '@/types';
 
 type Events = {
+  onBluetoothStateChanged: { enabled: boolean };
+  onBluetoothDeviceOnline: { address: string; name: string | null };
+  onOverlayClosed: Record<string, never>;
   onDeviceFound: BluetoothDeviceInfo;
   onConnectionState: { state: ObdConnectionState; message?: string };
   onLog: { message: string };
@@ -24,6 +28,12 @@ export interface ObdBluetoothModule {
   disconnect(): Promise<void>;
   sendCommand(command: string, timeoutMs: number): Promise<string>;
   isConnected(): Promise<boolean>;
+  canDrawOverlays(): Promise<boolean>;
+  requestOverlayPermission(): Promise<void>;
+  showOverlay(): Promise<boolean>;
+  hideOverlay(): Promise<void>;
+  isOverlayVisible(): Promise<boolean>;
+  updateOverlayData(data: OverlayTelemetryPayload): Promise<void>;
   startRideService?(title: string, subtitle: string): Promise<void>;
   stopRideService?(): Promise<void>;
   addListener<K extends keyof Events>(event: K, listener: (data: Events[K]) => void): EventSubscription;
@@ -57,6 +67,12 @@ export const ObdBluetooth: ObdBluetoothModule = native ?? {
   async disconnect() {},
   sendCommand: unavailable,
   async isConnected() { return false; },
+  async canDrawOverlays() { return false; },
+  async requestOverlayPermission() {},
+  async showOverlay() { return false; },
+  async hideOverlay() {},
+  async isOverlayVisible() { return false; },
+  async updateOverlayData() {},
   async startRideService() {},
   async stopRideService() {},
   addListener() { return { remove() {} }; },

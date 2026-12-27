@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Platform, PermissionsAndroid } from 'react-native';
+import { AppState, Platform, PermissionsAndroid } from 'react-native';
 import * as Location from 'expo-location';
 import { Accelerometer, Gyroscope } from 'expo-sensors';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -21,16 +21,29 @@ import {
   ObdConnectionState,
   ObdLogEntry,
   ObdSnapshot,
+  PauseReason,
   RideDetail,
   RideStats,
   RideSummary,
   TelemetrySample,
 } from '@/types';
-import { DEFAULT_APP_SETTINGS } from '@/config/bikeProfile';
+import {
+  applyCalibrationToSnapshot,
+  convertSpeed,
+  convertTemp,
+  DEFAULT_APP_SETTINGS,
+  formatDuration,
+  formatGear,
+  speedUnitLabel,
+  tempUnitLabel,
+} from '@/config/bikeProfile';
+import { AutoConnectSupervisor } from './autoConnect';
 import { obdManager } from '@/obd';
-import ObdBluetooth from '@modules/obd-bluetooth';
+import ObdBluetooth, { isAvailable } from '@modules/obd-bluetooth';
 import {
   createEmptyRideStats,
+  estimateGear,
+  OBD_FRESH_MS,
   RideRecorder,
   RideRecorderState,
   SensorFusionEngine,
@@ -54,7 +67,10 @@ export interface AppContextValue {
   // OBD2 Bluetooth & Protocol
   obdState: ObdConnectionState;
   obdDevice: BluetoothDeviceInfo | null;
+  rawObdSnapshot: ObdSnapshot;
   obdSnapshot: ObdSnapshot;
+  autoConnectActive: boolean;
+  autoConnectStatus: string | null;
   ecuInfo: EcuInfo | null;
   obdLogs: ObdLogEntry[];
   connectDevice: (device: BluetoothDeviceInfo) => Promise<void>;
@@ -65,6 +81,14 @@ export interface AppContextValue {
   readDtcs: () => Promise<DtcCode[]>;
   clearDtcs: () => Promise<boolean>;
 
+  // Android floating HUD
+  overlaySupported: boolean;
+  overlayPermissionGranted: boolean;
+  overlayVisible: boolean;
+  toggleOverlay: () => Promise<boolean>;
+  requestOverlayPermission: () => Promise<void>;
+  refreshOverlayPermission: () => Promise<boolean>;
+
   // Live fused telemetry & phone sensors
   gpsSample: GpsSample | null;
   gpsStatus: GpsLockStatus;
@@ -73,6 +97,7 @@ export interface AppContextValue {
 
   // Ride recording
   recorderState: RideRecorderState;
+  pauseReason: PauseReason;
   activeRideSamples: TelemetrySample[];
   activeRideStats: RideStats;
   startRide: (title?: string) => Promise<string>;
@@ -94,6 +119,7 @@ export interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+const overlaySupported = Platform.OS === 'android' && isAvailable && typeof ObdBluetooth.showOverlay === 'function';
 const KEEP_AWAKE_TAG = 'dicey-wheels-ride';
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
@@ -107,9 +133,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [obdDevice, setObdDevice] = useState<BluetoothDeviceInfo | null>(
     obdManager.getDevice()
   );
-  const [obdSnapshot, setObdSnapshot] = useState<ObdSnapshot>(
+  const [rawObdSnapshot, setRawObdSnapshot] = useState<ObdSnapshot>(
     obdManager.getSnapshot()
   );
+  const obdSnapshot = useMemo(
+    () => applyCalibrationToSnapshot(rawObdSnapshot, settings.calibration),
+    [rawObdSnapshot, settings.calibration]
+  );
+  const [autoConnectStatus, setAutoConnectStatus] = useState<string | null>(null);
+  const [supervisor] = useState(() => new AutoConnectSupervisor(obdManager, setAutoConnectStatus));
+  const autoConnectActive = autoConnectStatus !== null && obdState !== 'scanning' && obdState !== 'connected';
+  const [overlayPermissionGranted, setOverlayPermissionGranted] = useState(false);
+  const [overlayVisible, setOverlayVisible] = useState(false);
   const [ecuInfo, setEcuInfo] = useState<EcuInfo | null>(obdManager.getEcuInfo());
   const [obdLogs, setObdLogs] = useState<ObdLogEntry[]>(obdManager.getLogs());
 
@@ -118,6 +153,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [liveSample, setLiveSample] = useState<TelemetrySample | null>(null);
 
   const [recorderState, setRecorderState] = useState<RideRecorderState>('idle');
+  const [pauseReason, setPauseReason] = useState<PauseReason>(null);
   const [activeRideSamples, setActiveRideSamples] = useState<TelemetrySample[]>([]);
   const [activeRideStats, setActiveRideStats] = useState<RideStats>(
     createEmptyRideStats()
@@ -127,7 +163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [ridesLoading, setRidesLoading] = useState(true);
 
   // Refs for high-frequency tick loop without re-subscribing
-  const obdSnapshotRef = useRef<ObdSnapshot>(obdSnapshot);
+  const rawObdRef = useRef<ObdSnapshot>(rawObdSnapshot);
   const gpsRef = useRef<GpsSample | null>(null);
   const imuRef = useRef<ImuSample>({
     accelX: 0,
@@ -144,6 +180,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const recorderRef = useRef<RideRecorder>(new RideRecorder(rideRepository));
   const locationSubRef = useRef<Location.LocationSubscription | null>(null);
   const lastTickAtRef = useRef<number>(0);
+
+  const syncRecorderState = useCallback(() => {
+    setRecorderState(recorderRef.current.getState());
+    setPauseReason(recorderRef.current.getPauseReason());
+  }, []);
 
   const refreshRides = useCallback(async () => {
     setRidesLoading(true);
@@ -168,11 +209,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     settingsRef.current = next;
     setSettings(next);
     if (patch.bikeProfile) {
-      liveFusionRef.current = new SensorFusionEngine(next.bikeProfile);
+      liveFusionRef.current = new SensorFusionEngine(next.bikeProfile, 'live-preview', next.calibration);
       liveFusionRef.current.start('live-preview', Date.now());
+    } else if (patch.calibration) {
+      liveFusionRef.current.setCalibration(next.calibration);
+    }
+    if (patch.calibration) recorderRef.current.setCalibration(next.calibration);
+    if (patch.autoPauseEnabled !== undefined || patch.autoPauseSpeedKmh !== undefined ||
+        patch.autoPauseDelaySec !== undefined) {
+      recorderRef.current.setAutoPauseConfig({
+        enabled: next.autoPauseEnabled,
+        speedKmh: next.autoPauseSpeedKmh,
+        delaySec: next.autoPauseDelaySec,
+      });
+      syncRecorderState();
     }
     await settingsRepository.saveSettings(next);
-  }, []);
+  }, [syncRecorderState]);
 
   const requestBluetoothPermissions = useCallback(async (): Promise<boolean> => {
     if (Platform.OS !== 'android') return true;
@@ -249,7 +302,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         if (mounted) {
           settingsRef.current = loadedSettings;
           setSettings(loadedSettings);
-          liveFusionRef.current = new SensorFusionEngine(loadedSettings.bikeProfile);
+          liveFusionRef.current = new SensorFusionEngine(
+            loadedSettings.bikeProfile, 'live-preview', loadedSettings.calibration
+          );
           liveFusionRef.current.start('live-preview', Date.now());
         }
         await rideRepository.recoverUnfinishedRides();
@@ -269,8 +324,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setObdDevice(obdManager.getDevice());
     });
     const unsubSnap = obdManager.onSnapshot((snap) => {
-      obdSnapshotRef.current = snap;
-      setObdSnapshot(snap);
+      rawObdRef.current = snap;
+      liveFusionRef.current.updateObd(snap);
+      recorderRef.current.updateObd(snap);
+      setRawObdSnapshot(snap);
     });
     const unsubEcu = obdManager.onEcuInfo((info) => setEcuInfo(info));
     const unsubLogs = obdManager.onLogs((logs) => setObdLogs(logs));
@@ -332,6 +389,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const runFusionTick = useCallback((now: number) => {
     if (now - lastTickAtRef.current < 650) return;
     lastTickAtRef.current = now;
+    supervisor.retryIfDue(now);
 
     const simGps = obdManager.getSimulatedGps();
     const effectiveGps = simGps ?? gpsRef.current;
@@ -339,26 +397,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setGpsSample(simGps);
       setGpsStatus('simulated');
     }
-    const snap = obdSnapshotRef.current;
+    const snap = rawObdRef.current;
     const effectiveObd = snap.connected ? snap : null;
     const imu = imuRef.current;
 
+    const live = liveFusionRef.current;
+    live.updateObd(effectiveObd);
+    live.updateGps(effectiveGps);
+    live.updateImu(imu);
+    const preview = live.tick(now);
     const recorder = recorderRef.current;
-    if (recorder.getState() === 'recording') {
+    if (recorder.getState() === 'recording' || recorder.getPauseReason() === 'auto') {
       const sample = recorder.recordTick(effectiveObd, effectiveGps, imu, now);
+      syncRecorderState();
       if (sample) {
         setLiveSample(sample);
-        setActiveRideSamples([...recorder.getSamples()]);
+        setActiveRideSamples(recorder.getSamples());
         setActiveRideStats(recorder.getLiveStats());
+        return;
       }
-    } else {
-      liveFusionRef.current.updateObd(effectiveObd);
-      liveFusionRef.current.updateGps(effectiveGps);
-      liveFusionRef.current.updateImu(imu);
-      const preview = liveFusionRef.current.tick(now);
-      setLiveSample(preview);
     }
-  }, []);
+    setLiveSample(preview);
+  }, [supervisor, syncRecorderState]);
 
   useEffect(() => {
     const bgLocSub = ObdBluetooth.addListener('onBackgroundLocation', (sample) => {
@@ -385,38 +445,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [runFusionTick]);
 
-  const connectDevice = useCallback(
-    async (device: BluetoothDeviceInfo) => {
-      if (device.transport !== 'simulator') {
-        await requestBluetoothPermissions();
+  const refreshOverlayPermission = useCallback(async () => {
+    if (!overlaySupported) return false;
+    const granted = await ObdBluetooth.canDrawOverlays().catch(() => false);
+    setOverlayPermissionGranted(granted);
+    if (!granted) setOverlayVisible(false);
+    return granted;
+  }, []);
+
+  const requestOverlayPermission = useCallback(async () => {
+    if (overlaySupported && !(await refreshOverlayPermission())) {
+      await ObdBluetooth.requestOverlayPermission();
+    }
+  }, [refreshOverlayPermission]);
+
+  const toggleOverlay = useCallback(async () => {
+    if (!overlaySupported) return false;
+    if (overlayVisible) {
+      await ObdBluetooth.hideOverlay();
+      setOverlayVisible(false);
+      return false;
+    }
+    if (!(await refreshOverlayPermission())) {
+      await ObdBluetooth.requestOverlayPermission();
+      return false;
+    }
+    const started = await ObdBluetooth.showOverlay().catch(() => false);
+    setOverlayVisible(started);
+    return started;
+  }, [overlayVisible, refreshOverlayPermission]);
+
+  useEffect(() => {
+    if (!ready || !isAvailable) return;
+    supervisor.configure(settingsRef.current);
+    const retry = () => { void supervisor.attempt(); };
+    const radio = ObdBluetooth.addListener('onBluetoothStateChanged', ({ enabled }) => {
+      if (enabled) retry();
+    });
+    const online = ObdBluetooth.addListener('onBluetoothDeviceOnline', ({ address }) => {
+      supervisor.deviceOnline(address);
+    });
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') retry();
+    });
+    return () => {
+      radio.remove();
+      online.remove();
+      foreground.remove();
+      supervisor.clear();
+    };
+  }, [ready, supervisor, settings.autoReconnect, settings.lastDeviceId, settings.lastDeviceTransport,
+    settings.lastDeviceName]);
+
+  useEffect(() => {
+    if (!overlaySupported) return;
+    const refresh = async () => {
+      if (await refreshOverlayPermission()) {
+        setOverlayVisible(await ObdBluetooth.isOverlayVisible().catch(() => false));
       }
+    };
+    void refresh();
+    const closed = ObdBluetooth.addListener('onOverlayClosed', () => setOverlayVisible(false));
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') void refresh();
+    });
+    return () => {
+      closed.remove();
+      foreground.remove();
+    };
+  }, [refreshOverlayPermission]);
+
+  useEffect(() => {
+    if (!overlayVisible) return;
+    const now = Date.now();
+    const { bikeProfile, unitSystem } = settings;
+    const speed = liveFusionRef.current.currentSpeedKmh(now);
+    const fresh = obdSnapshot.connected && now - obdSnapshot.timestamp <= OBD_FRESH_MS;
+    const rpmTime = obdSnapshot.rawReadings['010C']?.timestamp ?? obdSnapshot.timestamp;
+    const rpm = fresh && now - rpmTime <= OBD_FRESH_MS ? obdSnapshot.rpm : null;
+    const coolant = fresh ? obdSnapshot.coolantTempC : null;
+    const accel = liveSample?.accelG ?? 0;
+    void ObdBluetooth.updateOverlayData({
+      speedText: String(Math.round(convertSpeed(speed, unitSystem))),
+      speedUnit: speedUnitLabel(unitSystem),
+      gearText: formatGear(estimateGear(rpm, speed, bikeProfile)),
+      rpm: rpm ?? 0,
+      redlineRpm: bikeProfile.redlineRpm,
+      shiftLightRpm: bikeProfile.shiftLightRpm,
+      coolantText: coolant === null ? '—' : `${Math.round(convertTemp(coolant, unitSystem))}${tempUnitLabel(unitSystem)}`,
+      accelText: `${accel >= 0 ? '+' : ''}${accel.toFixed(2)}G`,
+      recording: recorderState === 'recording',
+      autoPaused: pauseReason === 'auto',
+      durationText: pauseReason ? 'PAUSED' : formatDuration(activeRideStats.durationMs),
+      connected: obdSnapshot.connected,
+    }).catch(() => {});
+  }, [overlayVisible, settings, obdSnapshot, liveSample, recorderState, pauseReason, activeRideStats.durationMs]);
+
+  const connectDevice = useCallback(
+    (device: BluetoothDeviceInfo) => supervisor.manualConnect(async () => {
+      if (device.transport !== 'simulator') await requestBluetoothPermissions();
       await obdManager.connect(device);
+      if (obdManager.getDevice()?.id !== device.id) return;
       await updateSettings({
         lastDeviceId: device.id,
         lastDeviceName: device.name,
         lastDeviceTransport: device.transport,
       });
-    },
-    [requestBluetoothPermissions, updateSettings]
+    }),
+    [supervisor, requestBluetoothPermissions, updateSettings]
   );
 
-  const connectSimulator = useCallback(async () => {
-    await obdManager.connectSimulator();
-    await updateSettings({
-      lastDeviceId: 'simulator',
-      lastDeviceName: 'Virtual Triumph Scrambler 400X',
-      lastDeviceTransport: 'simulator',
-    });
-  }, [updateSettings]);
+  const connectSimulator = useCallback(() => connectDevice({
+    id: 'simulator',
+    name: 'Virtual Triumph Scrambler 400X',
+    address: 'simulator',
+    transport: 'simulator',
+  }), [connectDevice]);
 
   const disconnectObd = useCallback(async () => {
+    supervisor.disconnect();
     await obdManager.disconnect();
     if (!gpsRef.current) {
       setGpsStatus('idle');
     } else {
       setGpsStatus('locked');
     }
-  }, []);
+  }, [supervisor]);
 
   const startRide = useCallback(
     async (title?: string): Promise<string> => {
@@ -427,6 +581,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const id = await recorderRef.current.startRide({
         title,
         bikeProfile: settingsRef.current.bikeProfile,
+        calibration: settingsRef.current.calibration,
+        autoPauseEnabled: settingsRef.current.autoPauseEnabled,
+        autoPauseSpeedKmh: settingsRef.current.autoPauseSpeedKmh,
+        autoPauseDelaySec: settingsRef.current.autoPauseDelaySec,
         isDemo,
       });
       await ObdBluetooth.startRideService?.(
@@ -437,49 +595,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       ).catch((err) => {
         console.warn('[AppProvider] Could not start ride foreground service', err);
       });
-      setRecorderState('recording');
+      syncRecorderState();
       setActiveRideSamples([]);
       setActiveRideStats(createEmptyRideStats());
       return id;
     },
-    [startLocationWatcher]
+    [startLocationWatcher, syncRecorderState]
   );
 
   const pauseRide = useCallback(() => {
-    recorderRef.current.pauseRide();
-    setRecorderState('paused');
-  }, []);
+    void recorderRef.current.pauseRide();
+    syncRecorderState();
+  }, [syncRecorderState]);
 
   const resumeRide = useCallback(() => {
     recorderRef.current.resumeRide();
-    setRecorderState('recording');
-  }, []);
+    syncRecorderState();
+  }, [syncRecorderState]);
 
   const stopRide = useCallback(
     async (titleOverride?: string): Promise<RideDetail | null> => {
-      const detail = await recorderRef.current.stopRide(titleOverride);
+      const detail = await recorderRef.current.stopRide(titleOverride).finally(syncRecorderState);
       await ObdBluetooth.stopRideService?.().catch(() => {});
-      setRecorderState('idle');
       setActiveRideSamples([]);
       setActiveRideStats(createEmptyRideStats());
       await refreshRides();
       return detail;
     },
-    [refreshRides]
+    [refreshRides, syncRecorderState]
   );
 
   const discardActiveRide = useCallback(async () => {
     const rideId = recorderRef.current.getCurrentRideId();
-    await recorderRef.current.stopRide();
+    await recorderRef.current.stopRide().finally(syncRecorderState);
     await ObdBluetooth.stopRideService?.().catch(() => {});
-    setRecorderState('idle');
     setActiveRideSamples([]);
     setActiveRideStats(createEmptyRideStats());
     if (rideId) {
       await rideRepository.deleteRide(rideId);
     }
     await refreshRides();
-  }, [refreshRides]);
+  }, [refreshRides, syncRecorderState]);
 
   const deleteRide = useCallback(
     async (id: string) => {
@@ -511,7 +667,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       updateSettings,
       obdState,
       obdDevice,
+      rawObdSnapshot,
       obdSnapshot,
+      autoConnectActive,
+      autoConnectStatus,
+      overlaySupported,
+      overlayPermissionGranted,
+      overlayVisible,
+      toggleOverlay,
+      requestOverlayPermission,
+      refreshOverlayPermission,
       ecuInfo,
       obdLogs,
       connectDevice,
@@ -526,6 +691,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       liveSample,
       requestLocationPermission: startLocationWatcher,
       recorderState,
+      pauseReason,
       activeRideSamples,
       activeRideStats,
       startRide,
@@ -545,7 +711,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       updateSettings,
       obdState,
       obdDevice,
+      rawObdSnapshot,
       obdSnapshot,
+      autoConnectActive,
+      autoConnectStatus,
+      overlaySupported,
+      overlayPermissionGranted,
+      overlayVisible,
+      toggleOverlay,
+      requestOverlayPermission,
+      refreshOverlayPermission,
       ecuInfo,
       obdLogs,
       connectDevice,
@@ -560,6 +735,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       liveSample,
       startLocationWatcher,
       recorderState,
+      pauseReason,
       activeRideSamples,
       activeRideStats,
       startRide,

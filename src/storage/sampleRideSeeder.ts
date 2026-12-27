@@ -229,7 +229,7 @@ function clamp(value: number, min: number, max: number): number {
 function chooseGear(current: number, speedKmh: number, demand: number): number {
   const profile = SCRAMBLER_400X_PROFILE;
   if (speedKmh < 3) return 0;
-  const upshiftRpm = 5200 + 3600 * clamp(demand, 0, 1);
+  const upshiftRpm = 5200 + (profile.shiftLightRpm - 5200) * clamp(demand, 0, 1);
   const downshiftRpm = 3000 + 900 * clamp(demand, 0, 1);
   let gear = Math.max(1, current);
   while (
@@ -308,7 +308,7 @@ function buildSamples(): TelemetrySample[] {
     const ambientTempC = 19.5 - 3.4 * ((altitude - BASE_ALTITUDE_M) / 520);
     const barometricKpa = 101.325 * (1 - 2.25577e-5 * altitude) ** 5.25588;
     const mapKpa = overrun ? 27 + noise() : 34 + (barometricKpa - 38) * demand + noise();
-    const fuelRateLph = overrun ? 0.05 : 0.45 + (rpm / 9500) * (loadPct / 100) * 10.5;
+    const fuelRateLph = overrun ? 0.05 : 0.45 + (rpm / profile.redlineRpm) * (loadPct / 100) * 10.5;
     fuelUsedL += fuelRateLph / 3600;
     const lambda = overrun ? 1.32 : demand > 0.85 ? 0.89 + 0.01 * noise() : 1 + 0.02 * noise();
 
@@ -347,7 +347,7 @@ function buildSamples(): TelemetrySample[] {
       batteryVoltage: round((moving ? 14.15 : 13.75) + 0.08 * noise(), 2),
       mapKpa: Math.round(mapKpa),
       timingAdvanceDeg: round(
-        moving ? clamp(14 + (rpm / 9500) * 24 - 9 * demand, 8, 38) : 10 + noise(),
+        moving ? clamp(14 + (rpm / profile.redlineRpm) * 24 - 9 * demand, 8, 38) : 10 + noise(),
         1
       ),
       fuelLevelPct: round(78 - (fuelUsedL / profile.fuelTankLiters) * 100, 1),

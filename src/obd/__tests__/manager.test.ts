@@ -1,3 +1,5 @@
+import { SCRAMBLER_400X_PROFILE as bike } from '@/config/bikeProfile';
+import { estimateGear, expectedRpmForGear } from '@/telemetry/gearEstimator';
 import ObdBluetooth, { type ObdBluetoothModule } from '@modules/obd-bluetooth';
 import type { BluetoothDeviceInfo, ObdConnectionState, ObdSnapshot } from '@/types';
 import { Elm327, ObdManager, VirtualScramblerTransport } from '..';
@@ -54,7 +56,7 @@ test('speed, RPM, temperature, and GPS progress with elapsed time, independent o
   expect((await elm.readPid('010C'))?.value).toBe(1450);
   expect((await elm.readPid('0105'))?.value).toBe(58);
   jest.setSystemTime(6000);
-  expect((await elm.readPid('010C'))?.numericValue).toBeGreaterThan(9000);
+  expect((await elm.readPid('010C'))?.numericValue).toBeCloseTo(expectedRpmForGear(49, 2, bike), 0);
   jest.setSystemTime(20000);
   expect((await elm.readPid('010D'))?.value).toBe(124);
   const gps = sim.getSimulatedGps();
@@ -85,7 +87,10 @@ test('manager publishes immutable snapshots, extrema and a bounded command log, 
   await jest.advanceTimersByTimeAsync(6000);
   expect(readings[0].rpm).toBe(1450);
   expect(readings[0].rawReadings['010C'].maxSeen).toBe(1450);
-  expect(manager.getSnapshot().rawReadings['010C']).toMatchObject({ minSeen: 1450, maxSeen: 9100 });
+  const { minSeen, maxSeen } = manager.getSnapshot().rawReadings['010C'];
+  expect(minSeen).toBe(bike.idleRpm);
+  expect(maxSeen).toBe(Math.max(...readings.map(s => s.rpm ?? 0)));
+  expect(maxSeen).toBeLessThanOrEqual(bike.shiftLightRpm);
   expect(manager.getLogs()).toHaveLength(200);
   unsubscribe();
   const count = readings.length;
@@ -247,4 +252,19 @@ test('triggerPollCycle executes a fresh poll cycle without relying on setTimeout
   await manager.triggerPollCycle();
   expect(manager.getSnapshot().rpm).toBe(5000);
   await manager.disconnect();
+});
+
+test('simulated ECU follows all six factory ratios during the sprint', async () => {
+  const sim = new VirtualScramblerTransport();
+  const elm = new Elm327(sim);
+  const gears = new Set<number | null>();
+  for (let ms = 4000; ms <= 20000; ms += 500) {
+    jest.setSystemTime(ms);
+    const rpm = (await elm.readPid('010C'))!.numericValue;
+    const speed = sim.getSimulatedGps().speedKmh!;
+    const gear = estimateGear(rpm, speed, bike);
+    gears.add(gear);
+    expect(rpm).toBeCloseTo(expectedRpmForGear(speed, gear!, bike), 0);
+  }
+  expect([...gears]).toEqual([1, 2, 3, 4, 5, 6]);
 });

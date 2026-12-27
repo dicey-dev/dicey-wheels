@@ -13,9 +13,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -31,9 +33,77 @@ class ObdBluetoothModule : Module() {
   private val active = AtomicReference<AdapterLink?>()
   @Volatile private var scan: Discovery? = null
 
+  private var receiverContext: Context? = null
+  private val bluetoothReceiver = object : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
+    override fun onReceive(context: Context, intent: Intent) {
+      when (intent.action) {
+        BluetoothAdapter.ACTION_STATE_CHANGED -> {
+          val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+          sendEvent("onBluetoothStateChanged", mapOf("enabled" to (state == BluetoothAdapter.STATE_ON)))
+        }
+        BluetoothDevice.ACTION_ACL_CONNECTED -> {
+          val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+          val name = runCatching { device.name }.getOrNull()
+          sendEvent("onBluetoothDeviceOnline", mapOf("address" to device.address, "name" to name))
+        }
+      }
+    }
+  }
+
+  private fun canDrawOverlays() = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)
+
   override fun definition() = ModuleDefinition {
     Name("ObdBluetooth")
-    Events("onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick", "onObdPollTick")
+    Events(
+      "onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick", "onObdPollTick",
+      "onBluetoothStateChanged", "onBluetoothDeviceOnline", "onOverlayClosed"
+    )
+
+    OnCreate {
+      val ctx = context
+      val filter = IntentFilter().apply {
+        addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+        addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+      }
+      if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED)
+      else ctx.registerReceiver(bluetoothReceiver, filter)
+      receiverContext = ctx
+      TelemetryOverlayService.onPulseCallback = { ts, tick ->
+        val event = mapOf("timestamp" to ts.toDouble())
+        sendEvent("onObdPollTick", event)
+        if (tick) sendEvent("onRideTick", event)
+      }
+      TelemetryOverlayService.onClosedCallback = { sendEvent("onOverlayClosed", emptyMap<String, Any>()) }
+    }
+
+    AsyncFunction("canDrawOverlays") { canDrawOverlays() }
+
+    AsyncFunction("requestOverlayPermission") {
+      if (!canDrawOverlays()) {
+        val uri = Uri.parse("package:${context.packageName}")
+        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+      }
+    }
+
+    AsyncFunction("showOverlay") {
+      canDrawOverlays() && runCatching {
+        context.startService(Intent(context, TelemetryOverlayService::class.java)) != null
+      }.getOrDefault(false)
+    }
+
+    AsyncFunction("hideOverlay") {
+      context.stopService(Intent(context, TelemetryOverlayService::class.java))
+      Unit
+    }
+
+    AsyncFunction("isOverlayVisible") { TelemetryOverlayService.isVisible }
+
+    AsyncFunction("updateOverlayData") { data: Map<String, Any?> ->
+      TelemetryOverlayService.update(data)
+    }
 
     AsyncFunction("startRideService") { title: String, subtitle: String ->
       RideRecordingService.onLocationCallback = { sample ->
@@ -146,6 +216,13 @@ class ObdBluetoothModule : Module() {
     }
 
     OnDestroy {
+      TelemetryOverlayService.onPulseCallback = null
+      TelemetryOverlayService.onClosedCallback = null
+      receiverContext?.let { ctx ->
+        runCatching { ctx.unregisterReceiver(bluetoothReceiver) }
+        runCatching { ctx.stopService(Intent(ctx, TelemetryOverlayService::class.java)) }
+      }
+      receiverContext = null
       RideRecordingService.onLocationCallback = null
       RideRecordingService.onTickCallback = null
       RideRecordingService.onObdPollCallback = null

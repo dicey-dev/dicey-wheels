@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { RideSummary, TelemetrySample } from '@/types';
 import { DEFAULT_APP_SETTINGS, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
-import { haversineDistanceKm, MAX_PLAUSIBLE_ACCEL_MS2, RideRecorder } from '@/telemetry';
+import { expectedRpmForGear, haversineDistanceKm, MAX_PLAUSIBLE_ACCEL_MS2, RideRecorder } from '@/telemetry';
 import {
   generateSampleNandiHillsRide,
   initializeSchema,
@@ -160,6 +160,20 @@ describe('SettingsRepository', () => {
     expect(await settings.getSettings()).toEqual(changed);
   });
 
+  it('migrates early ratios and retains custom calibration and pause settings', async () => {
+    await writeAppValue(executor, 'app_settings', JSON.stringify({
+      bikeProfile: { id: BIKE.id, primaryRatio: 2.517, gearRatios: [3, 2], finalDriveRatio: 3.5 },
+      calibration: { speedScalePct: -4, speedSource: 'gps' },
+      autoPauseDelaySec: 15,
+    }));
+    expect(await settings.getSettings()).toEqual({
+      ...DEFAULT_APP_SETTINGS,
+      bikeProfile: BIKE,
+      calibration: { ...DEFAULT_APP_SETTINGS.calibration, speedScalePct: -4, speedSource: 'gps' },
+      autoPauseDelaySec: 15,
+    });
+  });
+
   it('fills gaps in older data and survives corrupt data', async () => {
     await writeAppValue(
       executor,
@@ -196,6 +210,13 @@ describe('sample ride', () => {
     expect(stats.minAltitudeM).toBeCloseTo(920, -1);
     expect(stats.maxAltitudeM).toBeCloseTo(1440, -1);
     expect(stats.elevationGainM).toBeGreaterThan(510);
+  });
+
+  it('matches the factory ratios above clutch-slip speed in each gear', () => {
+    for (let gear = 1; gear <= 6; gear++) {
+      const s = samples.find(s => s.gear === gear && s.speedKmh > 25)!;
+      expect(Math.abs(s.rpm! - expectedRpmForGear(s.speedKmh, gear, BIKE))).toBeLessThan(35);
+    }
   });
 
   it('is an eventful ride', () => {
