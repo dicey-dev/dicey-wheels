@@ -2,6 +2,7 @@ import {
   AppSettings,
   BikeProfile,
   CalibrationOffsets,
+  HeartRateZone,
   ObdSnapshot,
   UnitSystem,
 } from '@/types';
@@ -54,9 +55,30 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   mapStyle: 'dark',
   keepScreenAwake: true,
   shiftLightEnabled: true,
+  watchMirrorEnabled: true,
+  autoConnectWatch: true,
+  lastWatchId: null,
+  lastWatchName: null,
+  riderWeightKg: 75,
+  riderMaxHrBpm: 190,
   calibration: DEFAULT_CALIBRATION_OFFSETS,
   bikeProfile: SCRAMBLER_400X_PROFILE,
 };
+
+export function computeHeartRateZone(
+  bpm: number | null | undefined,
+  maxHrBpm = 190
+): HeartRateZone | null {
+  if (bpm === null || bpm === undefined || !Number.isFinite(bpm) || bpm <= 30) {
+    return null;
+  }
+  const pct = bpm / Math.max(120, maxHrBpm);
+  if (pct < 0.6) return 1;
+  if (pct < 0.7) return 2;
+  if (pct < 0.8) return 3;
+  if (pct < 0.9) return 4;
+  return 5;
+}
 
 export const KMH_TO_MPH = 0.621371;
 export const KM_TO_MI = 0.621371;

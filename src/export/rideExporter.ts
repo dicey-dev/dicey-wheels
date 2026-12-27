@@ -41,6 +41,8 @@ const CSV_COLUMNS: readonly ScalarField[] = [
   'lateralG',
   'leanAngleDeg',
   'distanceKm',
+  'heartRateBpm',
+  'isHighlight',
 ];
 
 const GPX_EXTENSIONS: ReadonlyArray<{ tag: string; field: ScalarField; digits: number }> = [
@@ -51,6 +53,7 @@ const GPX_EXTENSIONS: ReadonlyArray<{ tag: string; field: ScalarField; digits: n
   { tag: 'accel', field: 'accelMs2', digits: 2 },
   { tag: 'lean', field: 'leanAngleDeg', digits: 1 },
   { tag: 'coolant', field: 'coolantTempC', digits: 1 },
+  { tag: 'hr', field: 'heartRateBpm', digits: 0 },
 ];
 
 function escapeXml(text: string): string {
@@ -75,7 +78,9 @@ function trackPoint(sample: TelemetrySample & { latitude: number; longitude: num
   lines.push('        <extensions>');
   for (const { tag, field, digits } of GPX_EXTENSIONS) {
     const value = sample[field];
-    if (value !== null) lines.push(`          <dw:${tag}>${value.toFixed(digits)}</dw:${tag}>`);
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      lines.push(`          <dw:${tag}>${value.toFixed(digits)}</dw:${tag}>`);
+    }
   }
   lines.push('        </extensions>', '      </trkpt>');
   return lines.join('\n');
@@ -115,7 +120,7 @@ export function generateGpx(ride: RideDetail): string {
   ].join('\n');
 }
 
-function csvCell(value: string | number | null | undefined): string {
+function csvCell(value: string | number | boolean | null | undefined): string {
   if (value === null || value === undefined) return '';
   const text = String(value);
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;

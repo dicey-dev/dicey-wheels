@@ -17,6 +17,7 @@ import {
   DtcCode,
   EcuInfo,
   GpsSample,
+  HeartRateZone,
   ImuSample,
   ObdConnectionState,
   ObdLogEntry,
@@ -26,6 +27,8 @@ import {
   RideStats,
   RideSummary,
   TelemetrySample,
+  WatchConnectionState,
+  WatchDeviceInfo,
 } from '@/types';
 import {
   applyCalibrationToSnapshot,
@@ -105,6 +108,20 @@ export interface AppContextValue {
   resumeRide: () => void;
   stopRide: (titleOverride?: string) => Promise<RideDetail | null>;
   discardActiveRide: () => Promise<void>;
+
+  // Samsung Galaxy Watch 7 & Android Watch / Wear OS
+  watchState: WatchConnectionState;
+  watchDevice: WatchDeviceInfo | null;
+  heartRateBpm: number | null;
+  watchBatteryPct: number | null;
+  heartRateZone: HeartRateZone | null;
+  discoveredWatches: WatchDeviceInfo[];
+  scanWatches: () => Promise<WatchDeviceInfo[]>;
+  stopWatchScan: () => Promise<void>;
+  connectWatch: (device: WatchDeviceInfo) => Promise<void>;
+  disconnectWatch: () => Promise<void>;
+  markRideHighlight: () => void;
+  rideHighlightsCount: number;
 
   // Saved rides
   rides: RideSummary[];
@@ -660,6 +677,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const readDtcs = useCallback(() => obdManager.readDtcs(), []);
   const clearDtcs = useCallback(() => obdManager.clearDtcs(), []);
 
+  const scanWatches = useCallback(async (): Promise<WatchDeviceInfo[]> => [], []);
+  const stopWatchScan = useCallback(async (): Promise<void> => {}, []);
+  const connectWatch = useCallback(async (_device: WatchDeviceInfo): Promise<void> => {}, []);
+  const disconnectWatch = useCallback(async (): Promise<void> => {}, []);
+  const markRideHighlight = useCallback(() => {}, []);
+
   const value = useMemo<AppContextValue>(
     () => ({
       ready,
@@ -699,6 +722,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       resumeRide,
       stopRide,
       discardActiveRide,
+      watchState: 'disconnected' as WatchConnectionState,
+      watchDevice: null,
+      heartRateBpm: null,
+      watchBatteryPct: null,
+      heartRateZone: null,
+      discoveredWatches: [],
+      scanWatches,
+      stopWatchScan,
+      connectWatch,
+      disconnectWatch,
+      markRideHighlight,
+      rideHighlightsCount: activeRideStats.highlightCount ?? 0,
       rides,
       ridesLoading,
       refreshRides,

@@ -8,6 +8,26 @@ export type SpeedSourcePreference = 'auto' | 'obd' | 'gps';
 
 export type PauseReason = 'manual' | 'auto' | null;
 
+export type WatchConnectionState =
+  | 'disconnected'
+  | 'scanning'
+  | 'connecting'
+  | 'connected'
+  | 'error';
+
+export type HeartRateZone = 1 | 2 | 3 | 4 | 5;
+
+export type WatchRideAction = 'pause_resume' | 'stop' | 'highlight';
+
+export interface WatchDeviceInfo {
+  id: string;
+  name: string;
+  address: string;
+  rssi?: number | null;
+  batteryPct?: number | null;
+  isSimulator?: boolean;
+}
+
 export interface CalibrationOffsets {
   /** Preferred speed source: 'auto' uses calibrated OBD when fresh, else GPS. */
   speedSource: SpeedSourcePreference;
@@ -106,6 +126,8 @@ export interface TelemetrySample {
   lateralG: number;
   leanAngleDeg: number; // negative = left, positive = right
   distanceKm: number;
+  heartRateBpm?: number | null;
+  isHighlight?: boolean;
   extraPids?: Record<string, number | string>;
 }
 
@@ -153,6 +175,10 @@ export interface RideStats {
   sampleCount: number;
   hasObdData: boolean;
   discoveredPidCount: number;
+  avgHeartRateBpm?: number | null;
+  maxHeartRateBpm?: number | null;
+  caloriesKcal?: number | null;
+  highlightCount?: number;
 }
 
 export interface RideSummary {
@@ -185,6 +211,12 @@ export interface AppSettings {
   mapStyle: MapStyleId;
   keepScreenAwake: boolean;
   shiftLightEnabled: boolean;
+  watchMirrorEnabled: boolean;
+  autoConnectWatch: boolean;
+  lastWatchId: string | null;
+  lastWatchName: string | null;
+  riderWeightKg: number;
+  riderMaxHrBpm: number;
   calibration: CalibrationOffsets;
   bikeProfile: BikeProfile;
 }

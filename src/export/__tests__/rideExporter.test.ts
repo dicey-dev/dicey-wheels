@@ -78,7 +78,9 @@ describe('generateCsv', () => {
     expect(lines).toHaveLength(6);
     const { rideId: _rideId, extraPids, ...core } = base.samples[0];
     const extras = Object.keys(extraPids ?? {}).sort();
-    expect(new Set(header)).toEqual(new Set(['time', ...Object.keys(core), ...extras]));
+    expect(new Set(header)).toEqual(
+      new Set(['time', ...Object.keys(core), 'heartRateBpm', 'isHighlight', ...extras])
+    );
     expect(header.slice(-extras.length)).toEqual(extras);
     for (const line of lines) expect(line.split(',')).toHaveLength(header.length);
     expect(lines[1].split(',')[header.indexOf('rpm')]).toBe(String(base.samples[0].rpm));
