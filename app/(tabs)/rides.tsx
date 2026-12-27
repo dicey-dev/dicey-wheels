@@ -3,65 +3,61 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Tex
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { MetricStrip } from '@/components/gauges/MetricStrip';
+import { ScramblerIcon } from '@/components/icons/DiceyIcons';
+import { ActionButton, type IconName } from '@/components/live/shared';
 import { RideBadges, rideDate } from '@/components/rides/RideIdentity';
 import { RoutePreview } from '@/components/rides/RoutePreview';
 import {
-  convertDistance, convertElevation, convertSpeed, distanceUnitLabel, elevationUnitLabel,
-  formatDuration, speedUnitLabel,
+  convertDistance, convertSpeed, distanceUnitLabel, formatDuration,
 } from '@/config/bikeProfile';
 import { useAppState } from '@/state/AppContext';
-import { colors, fontMono, radii, spacing } from '@/theme/colors';
+import { colors, radii, spacing } from '@/theme/colors';
+import { body, heading, numeral, screenTitle } from '@/theme/typography';
 import type { RideSummary, UnitSystem } from '@/types';
 
-function Metric({ label, value, unit, large, accent }: {
-  label: string;
+function Peak({ icon, color, value, unit, label }: {
+  icon: IconName;
+  color: string;
   value: string;
   unit?: string;
-  large?: boolean;
-  accent?: boolean;
+  label: string;
 }) {
   return (
-    <View style={styles.metric}>
-      <Text style={styles.label}>{label}</Text>
-      <Text style={[styles.value, large && styles.large, accent && styles.accent]}
-        adjustsFontSizeToFit numberOfLines={1}>
-        {value}{unit && <Text style={styles.unit}> {unit}</Text>}
-      </Text>
+    <View style={styles.peak} accessible accessibilityLabel={`${label} ${value} ${unit ?? ''}`}>
+      <Ionicons name={icon} size={14} color={color} />
+      <Text style={styles.peakValue}>{value}{unit && <Text style={styles.unit}> {unit}</Text>}</Text>
     </View>
   );
 }
 
 function RideCard({ ride, units }: { ride: RideSummary; units: UnitSystem }) {
   const { stats } = ride;
+  const speed = (kmh: number) => convertSpeed(kmh, units).toFixed(0);
   return (
     <Pressable accessibilityRole="button" accessibilityHint="Open ride analytics"
       onPress={() => router.push(`/ride/${ride.id}`)}
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
-      <View style={styles.row}>
-        <View style={styles.flex}>
-          <Text style={styles.title} numberOfLines={2}>{ride.title}</Text>
-          <Text style={styles.date}>{rideDate(ride.startedAt)}</Text>
-        </View>
-        <Ionicons name="chevron-forward" size={20} color={colors.accentBright} />
+      <View style={styles.identity}>
+        <Text style={styles.title} numberOfLines={2}>{ride.title}</Text>
+        <Text style={styles.date}>{rideDate(ride.startedAt)}</Text>
       </View>
-      <RideBadges ride={ride} />
-      <View style={styles.row}>
-        <RoutePreview route={ride.routePreview} />
-        <View style={styles.featured}>
-          <Metric large accent label="Distance" value={convertDistance(stats.distanceKm, units).toFixed(2)}
-            unit={distanceUnitLabel(units)} />
-          <Metric large label="Duration" value={formatDuration(stats.durationMs)} />
-        </View>
-      </View>
-      <View style={[styles.row, styles.rule]}>
-        <Metric label="Avg speed" value={convertSpeed(stats.avgSpeedKmh, units).toFixed(1)} unit={speedUnitLabel(units)} />
-        <Metric label="Top speed" value={convertSpeed(stats.topSpeedKmh, units).toFixed(1)} unit={speedUnitLabel(units)} />
-        <Metric label="Elev. gain" value={`+${convertElevation(stats.elevationGainM, units).toFixed(0)}`}
-          unit={elevationUnitLabel(units)} />
-      </View>
-      <View style={styles.row}>
-        <Metric label="Peak accel" value={`+${stats.maxAccelMs2.toFixed(1)}`} unit="m/s²" />
-        <Metric label="Peak brake" value={`-${stats.maxDecelMs2.toFixed(1)}`} unit="m/s²" />
+      <RoutePreview route={ride.routePreview} />
+      <MetricStrip metrics={[
+        { label: 'Dist', value: convertDistance(stats.distanceKm, units).toFixed(1), unit: distanceUnitLabel(units) },
+        { label: 'Time', value: formatDuration(stats.durationMs) },
+        { label: 'Avg / Top', value: `${speed(stats.avgSpeedKmh)} / ${speed(stats.topSpeedKmh)}` },
+      ]} />
+      <View style={styles.peaks}>
+        <Peak icon="arrow-up" color={colors.green} label="Peak acceleration" value={stats.maxAccelG.toFixed(2)} unit="G" />
+        <Peak icon="arrow-down" color={colors.red} label="Peak braking" value={stats.maxDecelG.toFixed(2)} unit="G" />
+        {stats.avgHeartRateBpm != null && (
+          <Peak icon="heart" color={colors.red} label="Average heart rate" value={stats.avgHeartRateBpm.toFixed(0)} unit="bpm" />
+        )}
+        {!!stats.highlightCount && (
+          <Peak icon="star" color={colors.gold} label="Highlights" value={String(stats.highlightCount)} />
+        )}
+        <View style={styles.source}><RideBadges ride={ride} /></View>
       </View>
     </Pressable>
   );
@@ -70,14 +66,11 @@ function RideCard({ ride, units }: { ride: RideSummary; units: UnitSystem }) {
 function EmptyHistory() {
   return (
     <View style={styles.empty}>
-      <Ionicons name="trail-sign-outline" size={48} color={colors.accent} />
+      <ScramblerIcon size={64} color={colors.accent} strokeWidth={1.2} />
       <Text style={styles.title}>No saved rides yet</Text>
       <Text style={styles.body}>Finish a ride to see its route and telemetry here.</Text>
-      <Pressable style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-        accessibilityRole="button" onPress={() => router.navigate('/')}>
-        <Ionicons name="radio-button-on" color={colors.bg} size={20} />
-        <Text style={styles.buttonLabel}>Start a ride</Text>
-      </Pressable>
+      <ActionButton label="Start a ride" variant="primary" style={styles.button}
+        onPress={() => router.navigate('/')} />
     </View>
   );
 }
@@ -99,15 +92,14 @@ const History = memo(function History({ rides, units, loading, refresh }: {
           colors={[colors.accent]} tintColor={colors.accent} progressBackgroundColor={colors.surface} />}
         ListHeaderComponent={
           <View style={styles.header}>
-            <View style={styles.row}>
-              <Text accessibilityRole="header" style={styles.heading}>Rides</Text>
-              <Text style={styles.count}>{saved.length} {saved.length === 1 ? 'ride' : 'rides'}</Text>
-            </View>
-            <View style={styles.row}>
-              <Metric label="Total distance" large accent value={convertDistance(distance, units).toFixed(2)}
-                unit={distanceUnitLabel(units)} />
-              <Metric label="Ride time" large value={formatDuration(time)} />
-            </View>
+            <Text accessibilityRole="header" style={styles.heading}>Rides</Text>
+            {saved.length > 0 && (
+              <MetricStrip size="lg" metrics={[
+                { label: 'Rides', value: String(saved.length) },
+                { label: 'Distance', value: convertDistance(distance, units).toFixed(0), unit: distanceUnitLabel(units) },
+                { label: 'Time', value: formatDuration(time) },
+              ]} />
+            )}
           </View>
         }
         renderItem={({ item }) => <RideCard ride={item} units={units} />}
@@ -124,32 +116,22 @@ export default function RidesScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  flex: { flex: 1 },
-  list: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: spacing.lg, gap: spacing.lg, paddingBottom: 40 },
-  header: { gap: spacing.lg, paddingBottom: spacing.xs },
-  heading: { fontSize: 34, letterSpacing: -1, fontWeight: '800', color: colors.text },
-  count: { fontSize: 14, color: colors.textSecondary, fontFamily: fontMono },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  card: {
-    backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: radii.lg,
-    padding: spacing.lg, gap: spacing.md,
+  list: {
+    width: '100%', maxWidth: 720, alignSelf: 'center', padding: spacing.lg, gap: spacing.lg, paddingBottom: 40,
   },
-  title: { color: colors.text, fontSize: 20, fontWeight: '800', letterSpacing: -0.4 },
-  date: { color: colors.textSecondary, fontSize: 13, marginTop: 4 },
-  featured: { flex: 1, gap: spacing.lg, paddingLeft: spacing.sm },
-  rule: { borderTopWidth: 1, borderColor: colors.border, paddingTop: spacing.md },
-  metric: { flexGrow: 1, flexBasis: 'auto', flexShrink: 1, gap: 3 },
-  label: { color: colors.textSecondary, fontWeight: '700', fontSize: 11, letterSpacing: 0.5, textTransform: 'uppercase' },
-  value: { color: colors.text, fontFamily: fontMono, fontWeight: '700', fontSize: 16, fontVariant: ['tabular-nums'] },
-  large: { fontSize: 25, letterSpacing: -1 },
-  accent: { color: colors.accentBright },
-  unit: { fontSize: 12, color: colors.textSecondary, letterSpacing: 0 },
+  header: { gap: spacing.xl, paddingBottom: spacing.md },
+  heading: screenTitle,
+  card: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.lg, gap: spacing.lg },
+  identity: { gap: 3 },
+  title: heading,
+  date: { color: colors.textSecondary, fontSize: 13 },
+  peaks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.lg, rowGap: spacing.sm },
+  peak: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  peakValue: { ...numeral, fontSize: 13 },
+  unit: { color: colors.textMuted, fontSize: 11, fontWeight: '600' },
+  source: { marginLeft: 'auto' },
   empty: { alignItems: 'center', padding: spacing.xxl, gap: spacing.md, marginTop: spacing.xxl },
-  body: { color: colors.textSecondary, fontSize: 15, lineHeight: 22, textAlign: 'center' },
-  button: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.md,
-    minHeight: 52, backgroundColor: colors.accent, paddingHorizontal: spacing.xxl, borderRadius: radii.md,
-  },
-  buttonLabel: { color: colors.bg, fontWeight: '800', fontSize: 16 },
+  body: { ...body, fontSize: 15, lineHeight: 22, textAlign: 'center' },
+  button: { marginTop: spacing.md, paddingHorizontal: spacing.xxxl },
   pressed: { opacity: 0.72 },
 });

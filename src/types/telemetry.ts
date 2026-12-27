@@ -2,6 +2,62 @@ export type UnitSystem = 'metric' | 'imperial';
 
 export type HeatmapMetric = 'speed' | 'rpm' | 'accel' | 'throttle' | 'lean' | 'coolant';
 
+export type MapStyleId = 'dark' | 'streets' | 'satellite' | 'terrain';
+
+export type SpeedSourcePreference = 'auto' | 'obd' | 'gps';
+
+export type PauseReason = 'manual' | 'auto' | null;
+
+export type WatchConnectionState =
+  | 'disconnected'
+  | 'scanning'
+  | 'connecting'
+  | 'connected'
+  | 'error';
+
+export type HeartRateZone = 1 | 2 | 3 | 4 | 5;
+
+export type WatchRideAction = 'pause_resume' | 'stop' | 'highlight';
+
+export interface WatchDeviceInfo {
+  id: string;
+  name: string;
+  address: string;
+  rssi?: number | null;
+  batteryPct?: number | null;
+  isSimulator?: boolean;
+}
+
+export interface CalibrationOffsets {
+  /** Preferred speed source: 'auto' uses calibrated OBD when fresh, else GPS. */
+  speedSource: SpeedSourcePreference;
+  /** Multiplicative speed calibration in percent (e.g. -5 lowers displayed speed by 5%). */
+  speedScalePct: number;
+  /** Additive speed offset in km/h applied after scaling. */
+  speedOffsetKmh: number;
+  /** Additive RPM offset (rpm). */
+  rpmOffset: number;
+  /** Additive coolant temperature offset (°C). */
+  coolantOffsetC: number;
+  /** Additive battery voltage offset (V). */
+  voltageOffsetV: number;
+}
+
+export interface OverlayTelemetryPayload {
+  speedText: string;
+  speedUnit: string;
+  gearText: string;
+  rpm: number;
+  redlineRpm: number;
+  shiftLightRpm: number;
+  coolantText: string;
+  accelText: string;
+  recording: boolean;
+  autoPaused: boolean;
+  durationText: string;
+  connected: boolean;
+}
+
 export interface BikeProfile {
   id: string;
   name: string;
@@ -70,6 +126,8 @@ export interface TelemetrySample {
   lateralG: number;
   leanAngleDeg: number; // negative = left, positive = right
   distanceKm: number;
+  heartRateBpm?: number | null;
+  isHighlight?: boolean;
   extraPids?: Record<string, number | string>;
 }
 
@@ -117,6 +175,10 @@ export interface RideStats {
   sampleCount: number;
   hasObdData: boolean;
   discoveredPidCount: number;
+  avgHeartRateBpm?: number | null;
+  maxHeartRateBpm?: number | null;
+  caloriesKcal?: number | null;
+  highlightCount?: number;
 }
 
 export interface RideSummary {
@@ -143,7 +205,18 @@ export interface AppSettings {
   lastDeviceName: string | null;
   lastDeviceTransport: 'classic' | 'ble' | 'simulator' | null;
   autoReconnect: boolean;
+  autoPauseEnabled: boolean;
+  autoPauseSpeedKmh: number;
+  autoPauseDelaySec: number;
+  mapStyle: MapStyleId;
   keepScreenAwake: boolean;
   shiftLightEnabled: boolean;
+  watchMirrorEnabled: boolean;
+  autoConnectWatch: boolean;
+  lastWatchId: string | null;
+  lastWatchName: string | null;
+  riderWeightKg: number;
+  riderMaxHrBpm: number;
+  calibration: CalibrationOffsets;
   bikeProfile: BikeProfile;
 }

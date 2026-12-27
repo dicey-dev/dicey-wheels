@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
+import ObdBluetooth, { isAvailable } from '@modules/obd-bluetooth';
+import { computeHeartRateZone } from '@/config/bikeProfile';
+import { HEART_RATE_FRESH_MS, isHeartRate, simulatedWatchBpm } from '@/telemetry/watchMetrics';
+import type { AppSettings, ObdSnapshot, WatchConnectionState, WatchDeviceInfo } from '@/types';
+
+const DEMO_WATCH: WatchDeviceInfo = {
+  id: 'simulator-watch',
+  address: 'simulator-watch',
+  name: 'Virtual Galaxy Watch 7 (Demo)',
+  batteryPct: 92,
+  isSimulator: true,
+};
+
+interface Reading {
+  bpm: number;
+  timestamp: number;
+}
+
+export function useWatch(
+  ready: boolean,
+  simulator: boolean,
+  settings: AppSettings,
+  updateSettings: (patch: Partial<AppSettings>) => Promise<void>,
+  requestPermissions: (includeLocation: boolean) => Promise<boolean>
+) {
+  const [connection, setConnection] = useState<WatchConnectionState>('disconnected');
+  const [watchDevice, setWatchDevice] = useState<WatchDeviceInfo | null>(null);
+  const [heartRateBpm, setHeartRate] = useState<number | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [discoveredWatches, setDiscovered] = useState<WatchDeviceInfo[]>([]);
+  const reading = useRef<Reading | null>(null);
+  const device = useRef<WatchDeviceInfo | null>(null);
+  const scan = useRef<WatchDeviceInfo[] | null>(null);
+  const generation = useRef(0);
+  const suspended = useRef(false);
+
+  const select = useCallback((next: WatchDeviceInfo | null, state: WatchConnectionState) => {
+    device.current = next;
+    reading.current = null;
+    setHeartRate(null);
+    setWatchDevice(next);
+    setConnection(state);
+  }, []);
+
+  useEffect(() => {
+    const found = ObdBluetooth.addListener('onWatchFound', watch => {
+      const results = scan.current;
+      if (!results || results.some(item => item.id === watch.id)) return;
+      results.push(watch);
+      setDiscovered([...results]);
+    });
+    const state = ObdBluetooth.addListener('onWatchState', event => {
+      if (!device.current || device.current.isSimulator) return;
+      // Explicit disconnects are already handled locally, possibly before a new selection.
+      if (event.state === 'error' || (event.state === 'disconnected' && event.message)) {
+        select(null, event.state);
+      }
+    });
+    const hr = ObdBluetooth.addListener('onHeartRate', ({ bpm, timestamp }) => {
+      if (!device.current || device.current.isSimulator || !isHeartRate(bpm)) return;
+      reading.current = { bpm, timestamp };
+    });
+    const battery = ObdBluetooth.addListener('onWatchBattery', ({ pct }) => {
+      if (!device.current || device.current.isSimulator) return;
+      device.current = { ...device.current, batteryPct: pct };
+      setWatchDevice(device.current);
+    });
+    return () => {
+      generation.current++;
+      device.current = null;
+      scan.current = null;
+      found.remove();
+      state.remove();
+      hr.remove();
+      battery.remove();
+      void ObdBluetooth.disconnectWatch().catch(() => {});
+    };
+  }, [select]);
+
+  const stopWatchScan = useCallback(async () => {
+    if (!scan.current) return;
+    scan.current = null;
+    setScanning(false);
+    await ObdBluetooth.stopWatchScan();
+  }, []);
+
+  const scanWatches = useCallback(async () => {
+    if (scan.current) return [...scan.current];
+    const results = simulator ? [DEMO_WATCH] : [];
+    scan.current = results;
+    setDiscovered([...results]);
+    setScanning(true);
+    try {
+      // Demo remains usable offline, without a permission prompt.
+      const permitted = simulator
+        ? (await ObdBluetooth.getPermissionStatus()).bluetoothScan
+        : await requestPermissions(false);
+      if (scan.current !== results) return [...results];
+      if (!permitted && !simulator) throw new Error('Bluetooth permission required.');
+      if (permitted && isAvailable) {
+        await ObdBluetooth.startWatchScan(10_000);
+      }
+      return [...results];
+    } catch (error) {
+      if (simulator || scan.current !== results) return [...results];
+      if (!device.current) setConnection('error');
+      throw error;
+    } finally {
+      if (scan.current === results) {
+        scan.current = null;
+        setScanning(false);
+      }
+    }
+  }, [simulator, requestPermissions]);
+
+  const disconnectWatch = useCallback(async () => {
+    suspended.current = true;
+    generation.current++;
+    select(null, 'disconnected');
+    await stopWatchScan();
+    await ObdBluetooth.disconnectWatch();
+  }, [select, stopWatchScan]);
+
+  const connectWatch = useCallback(async (watch: WatchDeviceInfo, automatic = false) => {
+    if (watch.isSimulator && !simulator) throw new Error('Start the OBD simulator first.');
+    const attempt = ++generation.current;
+    // Keep foreground/radio retries out of a manual permission dialog.
+    suspended.current = true;
+    const previous = device.current;
+    select(null, 'connecting');
+    try {
+      await stopWatchScan();
+      if (attempt !== generation.current) return;
+      if (previous && !previous.isSimulator) await ObdBluetooth.disconnectWatch();
+      if (attempt !== generation.current) return;
+      if (watch.isSimulator) {
+        select(DEMO_WATCH, 'connected');
+        return;
+      }
+      if (!automatic && !(await requestPermissions(false))) throw new Error('Bluetooth permission required.');
+      if (attempt !== generation.current) return;
+      select(watch, 'connecting');
+      await ObdBluetooth.connectWatch(watch.address);
+      if (attempt !== generation.current || !device.current) return;
+      setConnection('connected');
+    } catch (error) {
+      if (attempt !== generation.current) return;
+      select(null, 'error');
+      throw error;
+    } finally {
+      if (attempt === generation.current) suspended.current = false;
+    }
+    if (!automatic) await updateSettings({ lastWatchId: watch.address, lastWatchName: watch.name });
+  }, [requestPermissions, select, simulator, stopWatchScan, updateSettings]);
+
+  const { autoConnectWatch, lastWatchId, lastWatchName } = settings;
+  useEffect(() => {
+    if (!ready) return;
+    if (simulator) {
+      if (!device.current && !suspended.current) select(DEMO_WATCH, 'connected');
+    } else {
+      if (device.current?.isSimulator) select(null, 'disconnected');
+      setDiscovered(list => list.some(item => item.isSimulator) ? list.filter(item => !item.isSimulator) : list);
+    }
+  }, [ready, simulator, connection, select]);
+
+  useEffect(() => {
+    if (!ready || simulator || !isAvailable || !autoConnectWatch || !lastWatchId) return;
+    // Only inspect permissions on automatic attempts. The OBD supervisor owns its own link.
+    let cancelled = false;
+    let busy = false;
+    const retry = async () => {
+      if (busy || suspended.current || device.current || scan.current) return;
+      busy = true;
+      const attempt = generation.current;
+      try {
+        const status = await ObdBluetooth.getPermissionStatus();
+        if (cancelled || attempt !== generation.current || device.current || scan.current ||
+            !status.bluetoothEnabled || !status.bluetoothConnect) return;
+        const address = lastWatchId.replace(/^(watch|ble):/i, '');
+        await connectWatch({ id: lastWatchId, address, name: lastWatchName || address }, true);
+      } catch {
+        // The watch may be out of range or broadcasting may be disabled.
+      } finally {
+        busy = false;
+      }
+    };
+    void retry();
+    const radio = ObdBluetooth.addListener('onBluetoothStateChanged', ({ enabled }) => {
+      if (enabled) void retry();
+    });
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') void retry();
+    });
+    const timer = setInterval(retry, 30_000);
+    return () => {
+      cancelled = true;
+      radio.remove();
+      foreground.remove();
+      clearInterval(timer);
+    };
+  }, [ready, simulator, autoConnectWatch, lastWatchId, lastWatchName, connectWatch]);
+
+  // Sample on the existing ride heartbeat, including when background JS timers are throttled.
+  const readHeartRate = useCallback((now: number, obd: ObdSnapshot | null, lean: number) => {
+    if (device.current?.isSimulator) {
+      reading.current = obd?.transport === 'simulator' ? {
+        bpm: simulatedWatchBpm(obd.speedKmh ?? 0, obd.rpm, lean, now, reading.current?.bpm ?? null),
+        timestamp: now,
+      } : null;
+    }
+    const value = reading.current;
+    const fresh = value && now >= value.timestamp && now - value.timestamp <= HEART_RATE_FRESH_MS ? value : null;
+    setHeartRate(fresh?.bpm ?? null);
+    return fresh;
+  }, []);
+
+  return {
+    readHeartRate,
+    watchState: scanning ? 'scanning' as const : connection,
+    watchDevice,
+    heartRateBpm,
+    watchBatteryPct: watchDevice?.batteryPct ?? null,
+    heartRateZone: computeHeartRateZone(heartRateBpm, settings.riderMaxHrBpm),
+    discoveredWatches,
+    scanWatches,
+    stopWatchScan,
+    connectWatch,
+    disconnectWatch,
+  };
+}

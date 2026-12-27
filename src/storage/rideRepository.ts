@@ -44,6 +44,8 @@ const SAMPLE_COLUMNS: Record<SampleColumnField, string> = {
   lateralG: 'lateral_g',
   leanAngleDeg: 'lean_angle_deg',
   distanceKm: 'distance_km',
+  heartRateBpm: 'heart_rate_bpm',
+  isHighlight: 'is_highlight',
 };
 
 const SAMPLE_FIELDS = Object.keys(SAMPLE_COLUMNS) as SampleColumnField[];
@@ -100,14 +102,24 @@ function toRideSummary(row: RideRow): RideSummary {
 function toSample({ extraPidsJson, ...columns }: SampleRow): TelemetrySample {
   const extraPids = parseJson<Record<string, number | string> | null>(extraPidsJson, null);
   // NOT NULL constraints in the schema guarantee the non-nullable fields.
-  const sample = columns as unknown as TelemetrySample;
-  return extraPids ? { ...sample, extraPids } : sample;
+  const { heartRateBpm, isHighlight, ...rest } = columns;
+  const sample = rest as unknown as TelemetrySample;
+  return {
+    ...sample,
+    ...(heartRateBpm !== null && heartRateBpm !== undefined ? { heartRateBpm } : {}),
+    ...(isHighlight === 1 ? { isHighlight: true } : {}),
+    ...(extraPids ? { extraPids } : {}),
+  };
 }
 
 function sampleParams(sample: TelemetrySample): SqlValue[] {
   return [
     sample.rideId,
-    ...SAMPLE_FIELDS.map((field) => sample[field]),
+    ...SAMPLE_FIELDS.map((field): SqlValue => {
+      if (field === 'isHighlight') return sample.isHighlight ? 1 : 0;
+      const val = sample[field];
+      return val === undefined ? null : (val as SqlValue);
+    }),
     sample.extraPids ? JSON.stringify(sample.extraPids) : null,
   ];
 }

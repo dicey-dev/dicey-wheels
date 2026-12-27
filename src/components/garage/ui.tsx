@@ -1,0 +1,220 @@
+import React, { useState } from 'react';
+import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { SegmentedControl, SegmentOption, tapHaptic } from '@/components/live/shared';
+import type { AppContextValue } from '@/state/AppContext';
+import { colors, radii, spacing } from '@/theme/colors';
+import { body, heading, numeral } from '@/theme/typography';
+import type { AppSettings } from '@/types';
+
+/** Saves a settings patch and says so when it could not be stored. */
+export async function saveSettings(
+  updateSettings: AppContextValue['updateSettings'],
+  patch: Partial<AppSettings>
+): Promise<void> {
+  try {
+    await updateSettings(patch);
+  } catch {
+    Alert.alert('Could not save this setting', 'The change may be lost when the app restarts.');
+  }
+}
+
+/** Titled card. Children become rows separated by hairlines; falsy children are skipped. */
+export const Section: React.FC<{ title: string; children: React.ReactNode }> = ({
+  title,
+  children,
+}) => (
+  <View style={styles.section}>
+    <Text accessibilityRole="header" style={styles.title}>
+      {title}
+    </Text>
+    <View style={styles.card}>
+      {React.Children.toArray(children).map((child, index) => (
+        // toArray keys follow the original position, so a row keeps its state when others come and go.
+        <View
+          key={React.isValidElement(child) ? child.key : index}
+          style={index > 0 && styles.nextRow}
+        >
+          {child}
+        </View>
+      ))}
+    </View>
+  </View>
+);
+
+/** Label and explanation on the left, any control on the right. */
+export const SettingRow: React.FC<{
+  label: string;
+  detail?: string;
+  detailColor?: string;
+  children?: React.ReactNode;
+}> = ({ label, detail, detailColor, children }) => (
+  <View style={styles.row}>
+    <View style={styles.flex}>
+      <Text style={styles.label}>{label}</Text>
+      {detail ? (
+        <Text style={[styles.detail, detailColor ? { color: detailColor } : null]}>{detail}</Text>
+      ) : null}
+    </View>
+    {children}
+  </View>
+);
+
+export const ToggleRow: React.FC<{
+  label: string;
+  detail?: string;
+  detailColor?: string;
+  value: boolean;
+  disabled?: boolean;
+  onChange: (value: boolean) => void;
+}> = ({ label, detail, detailColor, value, disabled, onChange }) => (
+  <SettingRow label={label} detail={detail} detailColor={detailColor}>
+    <Switch
+      accessibilityLabel={label}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        tapHaptic();
+        onChange(next);
+      }}
+      trackColor={{ false: colors.surfaceHighlight, true: colors.accent }}
+      thumbColor={colors.text}
+      ios_backgroundColor={colors.surfaceHighlight}
+    />
+  </SettingRow>
+);
+
+/** A small set of choices on its own line, full width. */
+export function ChoiceRow<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: ReadonlyArray<SegmentOption<T>>;
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <View style={styles.choice}>
+      <Text style={styles.label}>{label}</Text>
+      <SegmentedControl
+        options={options}
+        value={value}
+        onChange={onChange}
+        style={styles.segments}
+      />
+    </View>
+  );
+}
+
+export const StepperRow: React.FC<{
+  label: string;
+  value: number;
+  unit: string;
+  step: number;
+  /** Symmetric bound around zero. */
+  limit: number;
+  digits: number;
+  onChange: (value: number) => void;
+}> = ({ label, value, unit, step, limit, digits, onChange }) => {
+  const nudge = (direction: 1 | -1) => {
+    tapHaptic();
+    const next = Math.max(-limit, Math.min(limit, value + direction * step));
+    // Repeated 0.1 steps drift in binary; settle on what the row displays.
+    onChange(Number(next.toFixed(digits)));
+  };
+  const button = (direction: 1 | -1) => {
+    const blocked = direction > 0 ? value >= limit : value <= -limit;
+    return (
+      <Pressable
+        onPress={() => nudge(direction)}
+        disabled={blocked}
+        accessibilityRole="button"
+        accessibilityLabel={`${direction > 0 ? 'Increase' : 'Decrease'} ${label}`}
+        hitSlop={4}
+        style={({ pressed }) => [styles.step, (pressed || blocked) && styles.dim]}
+      >
+        <Ionicons name={direction > 0 ? 'add' : 'remove'} size={20} color={colors.text} />
+      </Pressable>
+    );
+  };
+  return (
+    <SettingRow label={label}>
+      <View style={styles.stepper}>
+        {button(-1)}
+        <Text
+          style={[styles.stepValue, value !== 0 && styles.stepValueSet]}
+          accessibilityLabel={`${label} ${value} ${unit}`}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+        >
+          {value > 0 ? '+' : ''}
+          {value.toFixed(digits)}
+          <Text style={styles.stepUnit}> {unit}</Text>
+        </Text>
+        {button(1)}
+      </View>
+    </SettingRow>
+  );
+};
+
+/** Reference material that stays folded until someone needs it. */
+export const Disclosure: React.FC<{ label: string; children: React.ReactNode }> = ({
+  label,
+  children,
+}) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((current) => !current)}
+        style={styles.row}
+      >
+        <Text style={[styles.label, styles.flex]}>{label}</Text>
+        <Ionicons
+          name={open ? 'chevron-up' : 'chevron-down'}
+          color={colors.textMuted}
+          size={18}
+        />
+      </Pressable>
+      {open && <View style={styles.disclosed}>{children}</View>}
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  dim: { opacity: 0.4 },
+  section: { gap: spacing.md },
+  title: heading,
+  card: { backgroundColor: colors.surface, borderRadius: radii.lg, paddingHorizontal: spacing.lg },
+  nextRow: { borderTopWidth: 1, borderTopColor: colors.border },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.lg,
+    minHeight: 60,
+    paddingVertical: spacing.md,
+  },
+  label: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  detail: { ...body, marginTop: 2 },
+  choice: { gap: spacing.md, paddingVertical: spacing.lg },
+  segments: { backgroundColor: colors.bg },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  step: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.fill,
+  },
+  stepValue: { ...numeral, width: 84, fontSize: 15, textAlign: 'center', color: colors.textSecondary },
+  stepValueSet: { color: colors.accentBright },
+  stepUnit: { color: colors.textMuted, fontSize: 11, fontWeight: '600' },
+  disclosed: { paddingBottom: spacing.lg },
+});

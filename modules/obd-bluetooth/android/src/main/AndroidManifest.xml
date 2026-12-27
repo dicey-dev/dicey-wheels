@@ -12,7 +12,14 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
   <application>
+    <service
+      android:name="com.diceydev.obdbluetooth.TelemetryOverlayService"
+      android:enabled="true"
+      android:exported="false"
+      android:foregroundServiceType="connectedDevice|dataSync" />
     <service
       android:name="com.diceydev.obdbluetooth.RideRecordingService"
       android:enabled="true"

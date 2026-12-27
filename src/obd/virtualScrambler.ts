@@ -1,4 +1,5 @@
 import { SCRAMBLER_400X_PROFILE as bike } from '@/config/bikeProfile';
+import { expectedRpmForGear } from '@/telemetry/gearEstimator';
 import type { GpsSample } from '@/types';
 import type { ElmTransport } from './elm327';
 import { hex, toHex } from './frames';
@@ -33,11 +34,14 @@ function motion(seconds: number) {
   const speed = from + slope * (t - start);
   const distance = Math.floor(seconds / period) * distances[distances.length - 1] +
     distances[i - 1] + (from + speed) * (t - start) / 7.2;
-  const upshift = slope > 1 ? [49, 72, 93, 104, 114] : [26, 42, 59, 80, 102];
-  const gear = upshift.filter(limit => speed > limit).length;
-  const ratio = bike.primaryRatio * bike.finalDriveRatio * bike.gearRatios[gear];
-  const rpm = clamp(speed * ratio / (0.06 * bike.rearTireCircumferenceM), bike.idleRpm, 9100);
-  const shifting = slope > 1 && upshift.some(limit => speed > limit && speed < limit + 1.5);
+  // Short-shift into top gear as acceleration tapers off.
+  const shiftRpm = slope > 4 ? bike.shiftLightRpm : slope > 1 ? 8000 : 5600;
+  let gear = 1;
+  while (gear < bike.gearRatios.length && expectedRpmForGear(speed, gear, bike) > shiftRpm) {
+    gear++;
+  }
+  const rpm = clamp(expectedRpmForGear(speed, gear, bike), bike.idleRpm, bike.redlineRpm);
+  const shifting = slope > 1 && gear > 1 && expectedRpmForGear(speed - 1.5, gear - 1, bike) <= shiftRpm;
   const throttle = slope < -1 || shifting || !speed ? 0 : clamp(9 + speed / 6 + slope * 6 + 3 * Math.sin(t), 0, 100);
   return { distance, speed, rpm, throttle };
 }

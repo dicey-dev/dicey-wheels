@@ -3,11 +3,23 @@ import type {
   BluetoothDeviceInfo,
   GpsSample,
   ObdConnectionState,
+  OverlayTelemetryPayload,
   PermissionStatusReport,
+  WatchConnectionState,
+  WatchDeviceInfo,
+  WatchRideAction,
 } from '@/types';
 
 type Events = {
+  onBluetoothStateChanged: { enabled: boolean };
+  onBluetoothDeviceOnline: { address: string; name: string | null };
+  onOverlayClosed: Record<string, never>;
   onDeviceFound: BluetoothDeviceInfo;
+  onWatchFound: WatchDeviceInfo;
+  onWatchState: { state: WatchConnectionState; message?: string | null };
+  onHeartRate: { bpm: number; timestamp: number };
+  onWatchBattery: { pct: number };
+  onWatchRideAction: { action: WatchRideAction };
   onConnectionState: { state: ObdConnectionState; message?: string };
   onLog: { message: string };
   onBackgroundLocation: GpsSample;
@@ -18,12 +30,24 @@ type Events = {
 export interface ObdBluetoothModule {
   getPermissionStatus(): Promise<PermissionStatusReport>;
   getPairedDevices(): Promise<BluetoothDeviceInfo[]>;
+  /** Resolves when discovery finishes or is stopped. Results arrive via onWatchFound. */
+  startWatchScan(durationMs: number): Promise<void>;
+  stopWatchScan(): Promise<void>;
+  connectWatch(address: string): Promise<void>;
+  disconnectWatch(): Promise<void>;
+  updateRideNotification(title: string, subtitle: string, paused: boolean, watchMirror: boolean): Promise<void>;
   startScan(durationMs: number): Promise<void>;
   stopScan(): Promise<void>;
   connect(address: string, transport: 'classic' | 'ble'): Promise<void>;
   disconnect(): Promise<void>;
   sendCommand(command: string, timeoutMs: number): Promise<string>;
   isConnected(): Promise<boolean>;
+  canDrawOverlays(): Promise<boolean>;
+  requestOverlayPermission(): Promise<void>;
+  showOverlay(): Promise<boolean>;
+  hideOverlay(): Promise<void>;
+  isOverlayVisible(): Promise<boolean>;
+  updateOverlayData(data: OverlayTelemetryPayload): Promise<void>;
   startRideService?(title: string, subtitle: string): Promise<void>;
   stopRideService?(): Promise<void>;
   addListener<K extends keyof Events>(event: K, listener: (data: Events[K]) => void): EventSubscription;
@@ -51,12 +75,23 @@ export const ObdBluetooth: ObdBluetoothModule = native ?? {
     return { bluetoothScan: false, bluetoothConnect: false, locationFine: false, bluetoothEnabled: false };
   },
   async getPairedDevices() { return []; },
+  startWatchScan: unavailable,
+  async stopWatchScan() {},
+  connectWatch: unavailable,
+  async disconnectWatch() {},
+  async updateRideNotification() {},
   startScan: unavailable,
   async stopScan() {},
   connect: unavailable,
   async disconnect() {},
   sendCommand: unavailable,
   async isConnected() { return false; },
+  async canDrawOverlays() { return false; },
+  async requestOverlayPermission() {},
+  async showOverlay() { return false; },
+  async hideOverlay() {},
+  async isOverlayVisible() { return false; },
+  async updateOverlayData() {},
   async startRideService() {},
   async stopRideService() {},
   addListener() { return { remove() {} }; },

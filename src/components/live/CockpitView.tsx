@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { ScramblerTachometer } from '@/components/gauges/ScramblerTachometer';
 import { GForceBar, TelemetryCard, TelemetryCardProps } from '@/components/gauges/TelemetryCard';
 import {
@@ -7,10 +7,10 @@ import {
   convertTemp,
   elevationUnitLabel,
   formatDuration,
-  formatGear,
   tempUnitLabel,
 } from '@/config/bikeProfile';
-import { colors, spacing } from '@/theme/colors';
+import { colors, radii, spacing } from '@/theme/colors';
+import { heading } from '@/theme/typography';
 import { AppSettings, ObdSnapshot, RideStats, TelemetrySample } from '@/types';
 import {
   BATTERY_WARNING_V,
@@ -19,7 +19,7 @@ import {
   formatNumber,
   formatSigned,
   LeanGauge,
-  SectionTitle,
+  liveSpeedKmh,
   tachShiftRpm,
 } from './shared';
 
@@ -34,7 +34,18 @@ export interface CockpitViewProps {
   settings: AppSettings;
   /** Connection prompt, shown above the gauges while no bike is connected. */
   header?: React.ReactNode;
+  /** Heart rate card, while a watch is connected. */
+  rider?: React.ReactNode;
 }
+
+const Group: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+  <View style={styles.group}>
+    <Text style={styles.groupTitle} accessibilityRole="header">
+      {title}
+    </Text>
+    <View style={styles.grid}>{children}</View>
+  </View>
+);
 
 export const CockpitView: React.FC<CockpitViewProps> = ({
   snapshot,
@@ -42,15 +53,12 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
   stats,
   settings,
   header,
+  rider,
 }) => {
   const { width } = useWindowDimensions();
   const units = settings.unitSystem;
-  const { redlineRpm } = settings.bikeProfile;
-  const columns = width >= 600 ? 4 : 2;
-  const cellWidth = Math.floor(
-    (width - spacing.md * 2 - spacing.sm * (columns - 1)) / columns
-  );
-  const tachSize = Math.min(195, width - spacing.md * 2 - spacing.sm - 124);
+  const cellWidth = width >= 600 ? '25%' : '50%';
+  const tachSize = Math.min(220, width - spacing.lg * 2 - 124);
 
   /** A connected ECU that never reports a value should not look like a loading state. */
   const card = (
@@ -61,7 +69,6 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
   ): React.ReactElement => (
     <View key={label} style={[styles.cell, { width: cellWidth }]}>
       <Card
-        compact
         label={label}
         value={value}
         {...rest}
@@ -91,8 +98,7 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
     );
   };
 
-  const { rpm, batteryVoltage } = snapshot;
-  const gear = liveSample?.gear ?? null;
+  const { batteryVoltage } = snapshot;
   const altitudeM = liveSample?.altitudeM ?? null;
   const lean = liveSample?.leanAngleDeg ?? null;
   const lowBattery = batteryVoltage !== null && batteryVoltage < BATTERY_WARNING_V;
@@ -103,11 +109,11 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
 
       <View style={styles.hero}>
         <Tachometer
-          rpm={rpm}
-          speedKmh={snapshot.speedKmh ?? liveSample?.speedKmh ?? 0}
-          gear={gear}
+          rpm={snapshot.rpm}
+          speedKmh={liveSpeedKmh(snapshot, liveSample, settings.calibration.speedSource)}
+          gear={liveSample?.gear ?? null}
           throttlePct={snapshot.throttlePct}
-          redlineRpm={redlineRpm}
+          redlineRpm={settings.bikeProfile.redlineRpm}
           shiftLightRpm={tachShiftRpm(settings)}
           units={units}
           size={tachSize}
@@ -125,13 +131,9 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
         maxDecelMs2={stats.maxDecelMs2}
       />
 
-      <SectionTitle title="Engine" />
-      <View style={styles.grid}>
-        {card('Engine RPM', rpm, rpm === null ? '—' : Math.round(rpm).toLocaleString(), {
-          unit: 'rpm',
-          progress: rpm === null ? null : rpm / redlineRpm,
-          warning: rpm !== null && rpm >= redlineRpm,
-        })}
+      {rider}
+
+      <Group title="Engine">
         {percent('Throttle', snapshot.throttlePct, { accentColor: colors.cyan })}
         {percent('Engine load', snapshot.engineLoadPct)}
         {card(
@@ -140,26 +142,23 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
           formatSigned(snapshot.timingAdvanceDeg),
           { unit: '°' }
         )}
-        {card('Gear', gear ?? 0, formatGear(gear), { subtitle: 'Estimated from RPM and speed' })}
         {card(
           'Run time',
           snapshot.runTimeSec,
           snapshot.runTimeSec === null ? '—' : formatDuration(snapshot.runTimeSec * 1000)
         )}
-      </View>
+      </Group>
 
-      <SectionTitle title="Thermal" />
-      <View style={styles.grid}>
+      <Group title="Thermal">
         {temperature('Coolant', snapshot.coolantTempC, COOLANT_WARNING_C)}
         {temperature('Engine oil', snapshot.oilTempC)}
         {temperature('Intake air', snapshot.intakeTempC)}
         {temperature('Ambient', snapshot.ambientTempC)}
         {temperature('Catalyst', snapshot.catalystTempC)}
-      </View>
+      </Group>
 
-      <SectionTitle title="Fuel & air" />
-      <View style={styles.grid}>
-        {card('Manifold pressure', snapshot.mapKpa, formatNumber(snapshot.mapKpa), {
+      <Group title="Fuel & air">
+        {card('Manifold', snapshot.mapKpa, formatNumber(snapshot.mapKpa), {
           unit: 'kPa',
         })}
         {card('Mass air flow', snapshot.mafGs, formatNumber(snapshot.mafGs, 2), { unit: 'g/s' })}
@@ -183,10 +182,9 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
         {card('O2 sensor', snapshot.o2Voltage, formatNumber(snapshot.o2Voltage, 3), {
           unit: 'V',
         })}
-      </View>
+      </Group>
 
-      <SectionTitle title="Electrical & chassis" />
-      <View style={styles.grid}>
+      <Group title="Chassis">
         {card('Battery', batteryVoltage, formatNumber(batteryVoltage, 1), {
           unit: 'V',
           warning: lowBattery,
@@ -205,16 +203,25 @@ export const CockpitView: React.FC<CockpitViewProps> = ({
             subtitle: altitudeM === null ? 'Waiting for GPS' : undefined,
           }
         )}
-        {card('Lean angle', lean ?? 0, formatLean(lean), { subtitle: 'Phone sensors' })}
-      </View>
+        {card('Lateral force', liveSample?.lateralG ?? null, formatSigned(liveSample?.lateralG, 2), {
+          unit: 'G',
+        })}
+      </Group>
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  content: { paddingHorizontal: spacing.md, paddingBottom: spacing.xxl, gap: spacing.md },
+  content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl, gap: spacing.lg },
   hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   lean: { flex: 1 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  cell: { flexDirection: 'row' },
+  group: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    padding: spacing.lg,
+    gap: spacing.lg,
+  },
+  groupTitle: { ...heading, fontSize: 16 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.xl },
+  cell: { flexDirection: 'row', paddingRight: spacing.lg },
 });

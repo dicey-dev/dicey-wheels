@@ -1,8 +1,11 @@
 import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Path, Polyline } from 'react-native-svg';
-import { Ionicons } from '@expo/vector-icons';
-import { colors, radii, spacing } from '@/theme/colors';
+import Svg, { Circle, Polyline } from 'react-native-svg';
+import { colors, radii } from '@/theme/colors';
 import type { RideSummary } from '@/types';
+
+const WIDTH = 320;
+const HEIGHT = 132;
+const PAD = 18;
 
 // Local equirectangular projection, north up. Keep one scale for both axes.
 function project(route: RideSummary['routePreview']) {
@@ -15,47 +18,51 @@ function project(route: RideSummary['routePreview']) {
   const midLat = (north + south) / 2;
   const midLng = (west + east) / 2;
   const cos = Math.cos(midLat * Math.PI / 180);
-  const scale = 114 / Math.max(north - south, (east - west) * cos, 1e-9);
+  const scale = Math.min(
+    (WIDTH - PAD * 2) / Math.max((east - west) * cos, 1e-9),
+    (HEIGHT - PAD * 2) / Math.max(north - south, 1e-9),
+  );
   return route.map(([y, x]) => ({
-    x: 72 + (x - midLng) * cos * scale,
-    y: 72 - (y - midLat) * scale,
+    x: WIDTH / 2 + (x - midLng) * cos * scale,
+    y: HEIGHT / 2 - (y - midLat) * scale,
   }));
 }
 
 export function RoutePreview({ route }: { route: RideSummary['routePreview'] }) {
   if (!route.length) {
     return (
-      <View style={styles.inset}>
-        <Ionicons name="location-outline" size={24} color={colors.textMuted} />
+      <View style={[styles.panel, styles.empty]}>
         <Text style={styles.caption}>No GPS track</Text>
       </View>
     );
   }
   const points = project(route);
+  const line = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   const start = points[0];
   const end = points[points.length - 1];
   return (
-    <View style={styles.inset}>
-      <Svg width="100%" height="100%" viewBox="0 0 144 144">
-        <Path d="M24 0v144M48 0v144M72 0v144M96 0v144M120 0v144M0 24h144M0 48h144M0 72h144M0 96h144M0 120h144"
-          stroke={colors.borderSubtle} strokeWidth={0.7} />
+    <View style={styles.panel}>
+      <Svg width="100%" height="100%" viewBox={`0 0 ${WIDTH} ${HEIGHT}`}>
         {points.length > 1 && (
-          <Polyline points={points.map(p => `${p.x},${p.y}`).join(' ')}
-            stroke={colors.accent} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" fill="none" />
+          <>
+            <Polyline points={line} stroke={colors.accent} strokeOpacity={0.16} strokeWidth={9}
+              strokeLinejoin="round" strokeLinecap="round" fill="none" />
+            <Polyline points={line} stroke={colors.accent} strokeWidth={2.6}
+              strokeLinejoin="round" strokeLinecap="round" fill="none" />
+            <Circle cx={end.x} cy={end.y} r={5} fill={colors.text} stroke={colors.bg} strokeWidth={2} />
+          </>
         )}
-        <Circle cx={start.x} cy={start.y} r={7} fill={colors.green} stroke={colors.bg} strokeWidth={2} />
-        {points.length > 1 && (
-          <Circle cx={end.x} cy={end.y} r={4.5} fill={colors.accentBright} stroke={colors.bg} strokeWidth={1.5} />
-        )}
+        <Circle cx={start.x} cy={start.y} r={5} fill={colors.green} stroke={colors.bg} strokeWidth={2} />
       </Svg>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  inset: {
-    width: '44%', maxWidth: 190, aspectRatio: 1, borderRadius: radii.md, overflow: 'hidden',
-    alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg, gap: spacing.xs,
+  panel: {
+    width: '100%', aspectRatio: WIDTH / HEIGHT, borderRadius: radii.md, overflow: 'hidden',
+    backgroundColor: colors.bg,
   },
-  caption: { fontSize: 12, color: colors.textSecondary, textAlign: 'center' },
+  empty: { aspectRatio: undefined, height: 56, alignItems: 'center', justifyContent: 'center' },
+  caption: { fontSize: 13, color: colors.textMuted },
 });

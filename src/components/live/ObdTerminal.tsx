@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AppContextValue } from '@/state/AppContext';
 import { colors, fontMono, radii, spacing } from '@/theme/colors';
+import { label as labelText } from '@/theme/typography';
 import { ObdLogEntry } from '@/types';
 import { ActionButton, errorText, SectionTitle, tapHaptic } from './shared';
 
@@ -91,7 +92,7 @@ export const ObdTerminal: React.FC<{
           style={[styles.input, !connected && styles.dim]}
         />
         <ActionButton
-          label="SEND"
+          label="Send"
           variant="primary"
           busy={sending}
           disabled={blocked || !command.trim()}
@@ -132,7 +133,7 @@ export const ObdTerminal: React.FC<{
 
       <View style={styles.log}>
         <View style={styles.logHeader}>
-          <Text style={styles.logTitle}>{frozen ? 'LOG PAUSED' : 'LIVE LOG'}</Text>
+          <Text style={styles.logTitle}>{frozen ? 'Log paused' : 'Live log'}</Text>
           <Pressable
             onPress={() => {
               tapHaptic();
@@ -176,7 +177,7 @@ const LogLine = React.memo(function LogLine({ entry }: { entry: ObdLogEntry }) {
 });
 
 const styles = StyleSheet.create({
-  section: { gap: spacing.sm },
+  section: { gap: spacing.md },
   dim: { opacity: 0.45 },
   inputRow: { flexDirection: 'row', gap: spacing.sm },
   input: {
@@ -184,56 +185,44 @@ const styles = StyleSheet.create({
     minWidth: 0,
     minHeight: 48,
     color: colors.text,
-    fontSize: 16,
+    fontSize: 15,
     fontFamily: fontMono,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderRadius: radii.pill,
   },
   chips: { gap: spacing.sm },
   chip: {
-    minHeight: 44,
+    minHeight: 40,
     justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.sm,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceElevated,
+    paddingHorizontal: 14,
+    borderRadius: radii.pill,
+    backgroundColor: colors.fill,
   },
-  chipText: { color: colors.text, fontSize: 13, fontWeight: '700', fontFamily: fontMono },
+  chipText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', fontFamily: fontMono },
   reply: {
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: 4,
+    borderRadius: radii.lg,
+    padding: spacing.lg,
+    gap: spacing.xs,
   },
   replyCommand: { color: colors.accentBright, fontSize: 12, fontFamily: fontMono },
   replyText: { color: colors.text, fontSize: 14, fontFamily: fontMono },
   replyFailed: { color: colors.red },
-  log: {
-    backgroundColor: '#050608',
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-  },
+  log: { backgroundColor: colors.surface, borderRadius: radii.lg, overflow: 'hidden' },
   logHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingLeft: spacing.md,
+    paddingLeft: spacing.lg,
     borderBottomWidth: 1,
-    borderBottomColor: colors.borderSubtle,
+    borderBottomColor: colors.border,
   },
-  logTitle: { color: colors.textSecondary, fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
+  logTitle: labelText,
   freeze: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.lg },
-  freezeText: { color: colors.accentBright, fontSize: 13, fontWeight: '700' },
-  logScroll: { height: 260 },
-  logContent: { padding: spacing.md, gap: 2 },
+  freezeText: { color: colors.accentBright, fontSize: 13, fontWeight: '600' },
+  logScroll: { height: 240 },
+  logContent: { padding: spacing.lg, gap: 2 },
   logLine: { fontSize: 11, lineHeight: 16, fontFamily: fontMono },
   logEmpty: { color: colors.textMuted, fontSize: 12 },
 });

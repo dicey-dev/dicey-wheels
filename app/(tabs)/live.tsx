@@ -5,9 +5,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AllPidsView } from '@/components/live/AllPidsView';
 import { CockpitView } from '@/components/live/CockpitView';
 import { DiagnosticsView } from '@/components/live/DiagnosticsView';
+import { LiveStatusBar } from '@/components/live/LiveStatusBar';
+import { RiderCard } from '@/components/live/RiderCard';
 import {
   ConnectPrompt,
-  ObdStatusPill,
   SegmentedControl,
   SegmentOption,
   useSimulatorLauncher,
@@ -25,6 +26,7 @@ const TABS: ReadonlyArray<SegmentOption<LiveTab>> = [
 ];
 
 // Every adapter log line updates app state; memoized views skip the updates they do not show.
+const riderCard = <RiderCard />;
 const Cockpit = React.memo(CockpitView);
 const AllPids = React.memo(AllPidsView);
 
@@ -33,12 +35,13 @@ export default function LiveBikeDataScreen() {
   const {
     settings,
     obdState,
-    obdDevice,
+    autoConnectActive,
     obdSnapshot,
     ecuInfo,
     obdLogs,
     liveSample,
     activeRideStats,
+    watchState,
     connectSimulator,
     sendRawObdCommand,
     readDtcs,
@@ -55,6 +58,7 @@ export default function LiveBikeDataScreen() {
   const prompt = connected ? null : (
     <ConnectPrompt
       state={obdState}
+      reconnecting={autoConnectActive}
       launching={launching}
       onConnect={openGarage}
       onSimulate={launch}
@@ -64,12 +68,7 @@ export default function LiveBikeDataScreen() {
   return (
     <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
-        <ObdStatusPill
-          state={obdState}
-          device={obdDevice}
-          batteryVoltage={obdSnapshot.batteryVoltage}
-          onPress={openGarage}
-        />
+        <LiveStatusBar />
         <SegmentedControl options={TABS} value={tab} onChange={setTab} />
       </View>
       <View style={styles.body}>
@@ -80,6 +79,7 @@ export default function LiveBikeDataScreen() {
             stats={activeRideStats}
             settings={settings}
             header={prompt}
+            rider={watchState === 'connected' ? riderCard : null}
           />
         )}
         {tab === 'pids' && (
@@ -103,6 +103,11 @@ export default function LiveBikeDataScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  header: { gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  header: {
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.lg,
+  },
   body: { flex: 1 },
 });

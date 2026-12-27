@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
   lateral_g REAL NOT NULL,
   lean_angle_deg REAL NOT NULL,
   distance_km REAL NOT NULL,
+  heart_rate_bpm REAL,
+  is_highlight INTEGER NOT NULL DEFAULT 0,
   extra_pids_json TEXT
 );
 
@@ -75,6 +77,17 @@ export async function initializeSchema(db: SqlExecutor): Promise<void> {
   await db.execAsync('PRAGMA journal_mode = WAL;');
   await db.execAsync('PRAGMA foreign_keys = ON;');
   await db.execAsync(SCHEMA_SQL);
+  // Idempotent V2 column migrations for existing v1.0 databases.
+  const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(telemetry_samples)');
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('heart_rate_bpm')) {
+    await db.execAsync('ALTER TABLE telemetry_samples ADD COLUMN heart_rate_bpm REAL');
+  }
+  if (!colNames.has('is_highlight')) {
+    await db.execAsync(
+      'ALTER TABLE telemetry_samples ADD COLUMN is_highlight INTEGER NOT NULL DEFAULT 0'
+    );
+  }
 }
 
 let databasePromise: Promise<SqlExecutor> | null = null;

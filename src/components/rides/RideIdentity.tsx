@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, spacing } from '@/theme/colors';
+import { colors } from '@/theme/colors';
 import type { RideSummary } from '@/types';
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
@@ -10,30 +10,28 @@ export function rideDate(timestamp: number) {
   return dateTime.format(timestamp);
 }
 
-function Badge({ label, color, backgroundColor }: {
-  label: string;
-  color: string;
-  backgroundColor: string;
-}) {
-  return <Text style={[styles.badge, { color, backgroundColor }]}>{label}</Text>;
-}
-
+/** Where the ride's data came from, as one quiet line. */
 export function RideBadges({ ride }: { ride: RideSummary }) {
+  const tags = [
+    ride.isSample && { label: 'Sample', color: colors.gold },
+    ride.isDemo && { label: 'Demo', color: colors.cyan },
+    ride.stats.hasObdData ? { label: 'OBD-II', color: colors.green } : { label: 'GPS only', color: colors.textMuted },
+  ].filter(tag => tag !== false);
   return (
     <View style={styles.row}>
-      {ride.isSample && <Badge label="SAMPLE" color={colors.gold} backgroundColor={colors.amberMuted} />}
-      {ride.isDemo && <Badge label="DEMO" color={colors.cyan} backgroundColor={colors.cyanMuted} />}
-      {ride.stats.hasObdData
-        ? <Badge label="OBD-II" color={colors.green} backgroundColor={colors.greenMuted} />
-        : <Badge label="GPS" color={colors.text} backgroundColor={colors.surfaceHighlight} />}
+      {tags.map(({ label, color }) => (
+        <View key={label} style={styles.tag}>
+          <View style={[styles.dot, { backgroundColor: color }]} />
+          <Text style={styles.label}>{label}</Text>
+        </View>
+      ))}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  badge: {
-    borderRadius: 5, fontSize: 10, fontWeight: '800', letterSpacing: 0.8,
-    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
-  },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  tag: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  label: { color: colors.textSecondary, fontSize: 12, fontWeight: '600' },
 });

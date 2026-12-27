@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -30,6 +31,9 @@ class RideRecordingService : Service() {
   private var locationManager: LocationManager? = null
   private val handler = Handler(Looper.getMainLooper())
   private var running = false
+  private var mirrorEnabled = false
+  private val session = System.currentTimeMillis()
+  private val notifications by lazy { getSystemService(NotificationManager::class.java) }
 
   private val tickRunnable = object : Runnable {
     override fun run() {
@@ -71,9 +75,29 @@ class RideRecordingService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_STOP) {
-      stopSelf()
-      return START_NOT_STICKY
+    when (intent?.action) {
+      ACTION_STOP -> {
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      ACTION_UPDATE, ACTION_WATCH_PAUSE_RESUME, ACTION_WATCH_HIGHLIGHT, ACTION_WATCH_STOP -> {
+        // A late wrist action must never restart recording or affect a subsequent ride.
+        if (!running) {
+          stopSelf(startId)
+          return START_NOT_STICKY
+        }
+        if (intent.action == ACTION_UPDATE) {
+          updateMirror(intent)
+        } else if (mirrorEnabled && intent.getLongExtra(EXTRA_SESSION, -1) == session) {
+          val action = when (intent.action) {
+            ACTION_WATCH_PAUSE_RESUME -> "pause_resume"
+            ACTION_WATCH_HIGHLIGHT -> "highlight"
+            else -> "stop"
+          }
+          onWatchActionCallback?.invoke(action)
+        }
+        return START_STICKY
+      }
     }
 
     val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Recording Ride"
@@ -104,6 +128,7 @@ class RideRecordingService : Service() {
 
   override fun onDestroy() {
     running = false
+    notifications?.cancel(MIRROR_ID)
     handler.removeCallbacks(tickRunnable)
     handler.removeCallbacks(obdPollRunnable)
     stopNativeLocationUpdates()
@@ -152,7 +177,34 @@ class RideRecordingService : Service() {
     manager.createNotificationChannel(channel)
   }
 
-  private fun buildNotification(title: String, subtitle: String): Notification {
+  private fun watchAction(action: String, label: String, icon: Int): Notification.Action {
+    val intent = Intent(this, RideRecordingService::class.java).setAction(action)
+      .putExtra(EXTRA_SESSION, session)
+    val pending = PendingIntent.getService(this, session.toInt(), intent, PendingIntent.FLAG_IMMUTABLE)
+    return Notification.Action.Builder(Icon.createWithResource(this, icon), label, pending).build()
+  }
+
+  // Wear OS excludes ongoing foreground-service notifications from bridging. Keep the
+  // service notification local and update a separate, clearable notification in place.
+  @SuppressLint("MissingPermission")
+  private fun updateMirror(intent: Intent) {
+    mirrorEnabled = intent.getBooleanExtra(EXTRA_WATCH_MIRROR, false)
+    if (!mirrorEnabled) {
+      notifications?.cancel(MIRROR_ID)
+      return
+    }
+    val notification = buildNotification(
+      intent.getStringExtra(EXTRA_TITLE) ?: "Recording Ride",
+      intent.getStringExtra(EXTRA_SUBTITLE).orEmpty(),
+      watchMirror = true,
+      paused = intent.getBooleanExtra(EXTRA_PAUSED, false)
+    )
+    notifications?.notify(MIRROR_ID, notification)
+  }
+
+  private fun buildNotification(
+    title: String, subtitle: String, watchMirror: Boolean = false, paused: Boolean = false
+  ): Notification {
     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
     val pendingIntent = launchIntent?.let {
       PendingIntent.getActivity(
@@ -169,13 +221,23 @@ class RideRecordingService : Service() {
     } else {
       Notification.Builder(this)
     }
+    if (watchMirror) {
+      builder.addAction(watchAction(
+        ACTION_WATCH_PAUSE_RESUME, if (paused) "Resume" else "Pause",
+        if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
+      ))
+      builder.addAction(watchAction(ACTION_WATCH_HIGHLIGHT, "Highlight", android.R.drawable.btn_star_big_on))
+      builder.addAction(watchAction(ACTION_WATCH_STOP, "Stop & Save", android.R.drawable.ic_menu_save))
+      if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(30_000L)
+    }
     return builder
       .setContentTitle(title)
       .setContentText(subtitle)
       .setSmallIcon(iconRes)
-      .setOngoing(true)
+      .setOngoing(!watchMirror)
+      .setLocalOnly(!watchMirror)
       .setOnlyAlertOnce(true)
-      .setCategory(Notification.CATEGORY_SERVICE)
+      .setCategory(if (watchMirror) Notification.CATEGORY_STATUS else Notification.CATEGORY_SERVICE)
       .apply { if (pendingIntent != null) setContentIntent(pendingIntent) }
       .build()
   }
@@ -223,11 +285,20 @@ class RideRecordingService : Service() {
   companion object {
     const val CHANNEL_ID = "dicey_ride_recording"
     const val NOTIFICATION_ID = 4001
+    private const val MIRROR_ID = 4002
+    private const val EXTRA_SESSION = "rideSession"
+    const val ACTION_UPDATE = "com.diceydev.obdbluetooth.ACTION_UPDATE_RIDE"
+    const val ACTION_WATCH_PAUSE_RESUME = "com.diceydev.obdbluetooth.ACTION_WATCH_PAUSE_RESUME"
+    const val ACTION_WATCH_HIGHLIGHT = "com.diceydev.obdbluetooth.ACTION_WATCH_HIGHLIGHT"
+    const val ACTION_WATCH_STOP = "com.diceydev.obdbluetooth.ACTION_WATCH_STOP"
+    const val EXTRA_PAUSED = "paused"
+    const val EXTRA_WATCH_MIRROR = "watchMirror"
     const val ACTION_START = "com.diceydev.obdbluetooth.ACTION_START_RIDE"
     const val ACTION_STOP = "com.diceydev.obdbluetooth.ACTION_STOP_RIDE"
     const val EXTRA_TITLE = "title"
     const val EXTRA_SUBTITLE = "subtitle"
 
+    @Volatile var onWatchActionCallback: ((String) -> Unit)? = null
     @Volatile var onLocationCallback: ((Map<String, Any?>) -> Unit)? = null
     @Volatile var onTickCallback: ((Long) -> Unit)? = null
     @Volatile var onObdPollCallback: ((Long) -> Unit)? = null

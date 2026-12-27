@@ -6,7 +6,8 @@ import type {
   RideSummary,
   TelemetrySample,
 } from '@/types';
-import { GRAVITY_MS2, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
+import { DEFAULT_CALIBRATION_OFFSETS as BASE, GRAVITY_MS2, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
+import { decodeHeartRate, formatWatchNotification, simulatedWatchBpm } from '../watchMetrics';
 import { generateSampleNandiHillsRide } from '@/storage/sampleRideSeeder';
 import {
   AccelEstimator,
@@ -123,6 +124,14 @@ function gps(overrides: Partial<GpsSample> = {}): GpsSample {
 }
 
 describe('gear estimation', () => {
+  it.each([
+    [1, 30, 6084], [2, 45, 6226], [3, 60, 6103],
+    [4, 75, 6136], [5, 90, 6165], [6, 100, 6010],
+  ])('matches factory gear %i at %i km/h and %i RPM', (gear, speed, rpm) => {
+    expect(estimateGear(rpm, speed, BIKE)).toBe(gear);
+    expect(Math.abs(expectedRpmForGear(speed, gear, BIKE) - rpm)).toBeLessThan(5);
+  });
+
   it.each([
     [1, 30],
     [2, 45],
@@ -351,6 +360,114 @@ describe('detectBestSprints', () => {
         { speedKmh: 70, timestamp: T0 + 20_000 },
       ]).bestZeroToSixtySec
     ).toBeNull();
+  });
+});
+
+describe('watch telemetry', () => {
+  it.each([
+    [[0, 26], 26],
+    [[0x1e, 210, 1, 0, 0x80, 0x03], 210],
+    [[0x01, 240, 0], 240],
+    [[0x19, 124, 0, 0xff, 0xff], 124],
+    [[1, 120, 1], null],
+    [[0, 25], null],
+    [[0, 241], null],
+    [[0], null],
+    [[1, 110], null],
+    [[], null],
+  ] as const)('decodes 0x2A37 packet %j', (bytes, expected) => {
+    expect(decodeHeartRate(Uint8Array.from(bytes))).toBe(expected);
+  });
+
+  it('expires readings by measurement time, clears on disconnect and resets for a new ride', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateHeartRate(136, T0);
+    engine.markNextSampleHighlight();
+    expect(engine.tick(T0 + 1000)).toMatchObject({ heartRateBpm: 136, isHighlight: true });
+    const boundary = engine.tick(T0 + 10_000);
+    expect(boundary.heartRateBpm).toBe(136);
+    expect(boundary.isHighlight).toBeFalsy();
+    expect(engine.tick(T0 + 10_001).heartRateBpm).toBeNull();
+    engine.updateHeartRate(145, T0 + 11_000);
+    engine.updateHeartRate(null);
+    expect(engine.tick(T0 + 11_000).heartRateBpm).toBeNull();
+    engine.updateHeartRate(250, T0 + 12_000);
+    expect(engine.tick(T0 + 12_000).heartRateBpm).toBeNull();
+    engine.updateHeartRate(142, T0 + 13_000);
+    engine.markNextSampleHighlight();
+    engine.start('new', T0 + 13_000);
+    const first = engine.tick(T0 + 14_000);
+    expect(first.heartRateBpm).toBeNull();
+    expect(first.isHighlight).toBeFalsy();
+  });
+
+  it('uses only valid HR samples, counts marked samples and estimates calories over active time', () => {
+    const samples = [
+      sample({ heartRateBpm: 100, isHighlight: true }),
+      sample({ elapsedMs: 60_000, heartRateBpm: null }),
+      sample({ elapsedMs: 120_000, heartRateBpm: 241 }),
+      sample({ elapsedMs: 180_000, heartRateBpm: Number.NaN }),
+      sample({ elapsedMs: 600_000, timestamp: T0 + 900_000, heartRateBpm: 140, isHighlight: true }),
+    ];
+    const stats = computeRideStats(samples);
+    expect(stats).toMatchObject({
+      avgHeartRateBpm: 120, maxHeartRateBpm: 140, highlightCount: 2,
+      hasObdData: false, caloriesKcal: 82,
+    });
+    expect(computeRideStats(samples, 75)).toEqual(stats);
+    expect(computeRideStats(samples, 95).caloriesKcal).toBeGreaterThan(stats.caloriesKcal!);
+    expect(computeRideStats(samples, NaN).caloriesKcal).toEqual(stats.caloriesKcal);
+    expect(computeRideStats([samples[0], sample({ elapsedMs: 300_000, heartRateBpm: 140 })])
+      .caloriesKcal).toBe(Math.round(stats.caloriesKcal! / 2));
+  });
+
+  it('keeps HR and calories unavailable on empty and GPS-only rides', () => {
+    for (const samples of [[], [sample(), sample({ elapsedMs: 60_000, speedKmh: 50 })]]) {
+      expect(computeRideStats(samples)).toMatchObject({
+        avgHeartRateBpm: null, maxHeartRateBpm: null, caloriesKcal: null, highlightCount: 0,
+      });
+    }
+  });
+
+  it('formats live telemetry, hiding absent fields and switching units for the wrist', () => {
+    const live = sample({ speedKmh: 84, gear: 4, rpm: 6120, coolantTempC: 88, heartRateBpm: 124 });
+    const stats = { distanceKm: 14.2, durationMs: 754_000 };
+    expect(formatWatchNotification(live, stats, null)).toEqual({
+      title: '84 km/h · G4 · 6,120 RPM', subtitle: '14.2 km · 12:34 · 88°C · ♥ 124 bpm',
+    });
+    expect(formatWatchNotification(live, stats, null, 'imperial')).toEqual({
+      title: '52 mph · G4 · 6,120 RPM', subtitle: '8.8 mi · 12:34 · 190°F · ♥ 124 bpm',
+    });
+    expect(formatWatchNotification(sample(), stats, null)).toEqual({
+      title: '0 km/h', subtitle: '14.2 km · 12:34',
+    });
+    expect(formatWatchNotification(sample({ gear: 0 }), stats, null).title).toBe('0 km/h · N');
+    expect(formatWatchNotification(live, stats, 'auto')).toEqual({
+      title: 'AUTO-PAUSED · 14.2 km', subtitle: '12:34 · 88°C · ♥ 124 bpm',
+    });
+    expect(formatWatchNotification(sample(), { ...stats, durationMs: 3601000 }, 'manual')).toEqual({
+      title: 'PAUSED · 14.2 km', subtitle: '1:00:01',
+    });
+  });
+
+  it('bounds and smooths the simulated watch response to speed, RPM and cornering', () => {
+    const idle = simulatedWatchBpm(0, null, 0, 0, null);
+    expect(idle).toBe(92);
+    const cruise = simulatedWatchBpm(70, 4500, 0, 0, null);
+    expect(cruise).toBeGreaterThan(idle);
+    const turn = simulatedWatchBpm(70, 4500, -30, 0, null);
+    expect(turn).toBeGreaterThan(cruise);
+    expect(simulatedWatchBpm(70, 4500, 30, 0, cruise)).toBeLessThan(turn);
+    expect(simulatedWatchBpm(180, 10000, 45, 0, null)).toBe(154);
+  });
+
+  it('seeds two route highlights, realistic watch data and calories', () => {
+    const { samples, stats } = generateSampleNandiHillsRide();
+    expect(samples.filter(point => point.isHighlight)).toHaveLength(2);
+    expect(samples.every(point => point.heartRateBpm! >= 104 && point.heartRateBpm! <= 152)).toBe(true);
+    expect(stats.maxHeartRateBpm).toBeGreaterThan(140);
+    expect(stats.highlightCount).toBe(2);
+    expect(stats.caloriesKcal).toBeGreaterThan(0);
   });
 });
 
@@ -631,6 +748,89 @@ describe('SensorFusionEngine', () => {
   });
 });
 
+describe('calibrated fusion', () => {
+  it('switches speed sources while calibrating raw readings exactly once', () => {
+    const cal = { ...BASE, speedScalePct: -10, speedOffsetKmh: 2, rpmOffset: 50,
+      coolantOffsetC: -2, voltageOffsetV: 0.5 };
+    const engine = new SensorFusionEngine(BIKE, 'ride', cal);
+    const raw = obd({ speedKmh: 100, rpm: 6000, coolantTempC: 88, batteryVoltage: 14, throttlePct: 25 });
+    engine.updateObd(raw);
+    engine.updateGps(gps());
+    expect(engine.tick(T0)).toMatchObject({ speedKmh: 92, obdSpeedKmh: 92, gpsSpeedKmh: 50,
+      coolantTempC: 86, batteryVoltage: 14.5, rpm: 6050 });
+    engine.setCalibration({ ...cal, speedSource: 'gps' });
+    expect(engine.tick(T0 + 1000)).toMatchObject({ speedKmh: 50, rpm: 6050, throttlePct: 25 });
+    engine.setCalibration({ ...cal, speedSource: 'obd' });
+    expect(engine.tick(T0 + 4000).speedKmh).toBe(0);
+    engine.setCalibration(cal);
+    expect(engine.tick(T0 + 4000).speedKmh).toBe(50);
+    expect(raw.speedKmh).toBe(100);
+  });
+
+  it('rejects a 50 -> 165 km/h GPS spike across a 2-second interval and accepts a confirmed increase', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateGps(gps({ speedKmh: 50, timestamp: T0 }));
+    expect(engine.tick(T0).speedKmh).toBe(50);
+
+    // 2s later: +115 km/h jump exceeds plausible acceleration (~56 km/h over 2s) -> rejected
+    engine.updateGps(gps({ speedKmh: 165, timestamp: T0 + 2000 }));
+    expect(engine.tick(T0 + 2000).speedKmh).toBe(50);
+
+    // Back to normal speed
+    engine.updateGps(gps({ speedKmh: 54, timestamp: T0 + 4000 }));
+    expect(engine.tick(T0 + 4000).speedKmh).toBe(54);
+
+    // Confirmed jump over 2s: first fix held, second fix within 4s confirms it
+    engine.updateGps(gps({ speedKmh: 120, timestamp: T0 + 6000 }));
+    expect(engine.tick(T0 + 6000).speedKmh).toBe(54);
+    engine.updateGps(gps({ speedKmh: 124, timestamp: T0 + 8000 }));
+    expect(engine.tick(T0 + 8000).speedKmh).toBe(124);
+  });
+
+  it('rejects a GPS spike even if the same fix is replayed and accepts a confirmed increase', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    const speeds = [50, 165, 52, 100, 102];
+    const samples = speeds.map((speedKmh, i) => {
+      const timestamp = T0 + 1000 * i;
+      engine.updateGps(gps({ speedKmh, timestamp }));
+      engine.updateGps(gps({ speedKmh, timestamp }));
+      return engine.tick(timestamp);
+    });
+    expect(samples.map(s => s.speedKmh)).toEqual([50, 50, 52, 52, 102]);
+    expect(computeRideStats(samples.slice(0, 3)).topSpeedKmh).toBe(52);
+  });
+
+  it.each([[51, 90], [5, 221]])('drops GPS with accuracy %i m and speed %i', (accuracyM, speedKmh) => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateGps(gps({ accuracyM, speedKmh }));
+    expect(engine.tick(T0)).toMatchObject({ speedKmh: 0, gpsSpeedKmh: null });
+  });
+
+  it('captures a fresh PID delivered in a poll that finishes after the tick boundary', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.tick(T0);
+    engine.updateObd(obd({
+      timestamp: T0 + 100, speedKmh: 99, rpm: 6100,
+      rawReadings: {
+        '010D': reading('010D', 'Speed', 99, T0 - 50),
+        '010C': reading('010C', 'RPM', 6100, T0 - 100),
+      },
+    }));
+    engine.updateObd(obd({ timestamp: T0 + 800, speedKmh: 91, rpm: 5600 }));
+    expect(engine.tick(T0 + 1000)).toMatchObject({ speedKmh: 99, rpm: 6100 });
+    expect(engine.tick(T0 + 2000)).toMatchObject({ speedKmh: 91, rpm: 5600 });
+  });
+
+  it('keeps OBD peaks out of GPS-only speed and expires peaks after a tick', () => {
+    const engine = new SensorFusionEngine(BIKE, 'ride', { ...BASE, speedSource: 'gps' });
+    engine.updateGps(gps());
+    engine.updateObd(obd({ speedKmh: 110, rpm: 6600 }));
+    engine.updateObd(obd({ speedKmh: 80, rpm: 4800, timestamp: T0 + 500 }));
+    expect(engine.tick(T0 + 1000)).toMatchObject({ speedKmh: 50, rpm: 6600 });
+    expect(engine.tick(T0 + 2000).rpm).toBe(4800);
+  });
+});
+
 describe('RideRecorder', () => {
   class MemoryStore implements RideStore {
     rides: RideSummary[] = [];
@@ -667,6 +867,109 @@ describe('RideRecorder', () => {
       null,
       T0 + sec * 1000
     );
+
+  it('persists one highlight per tick, HR freshness and rider weight through pause and save', async () => {
+    const store = new MemoryStore();
+    const recorder = new RideRecorder(store);
+    recorder.markHighlight();
+    await recorder.startRide({ nowMs: T0, riderWeightKg: 100 });
+    expect(recorder.recordTick(null, null, null, T0, 120)?.isHighlight).toBeFalsy();
+    recorder.markHighlight();
+    recorder.markHighlight();
+    expect(tick(recorder, 1)).toMatchObject({ isHighlight: true, heartRateBpm: 120 });
+    expect(recorder.getLiveStats().highlightCount).toBe(1);
+    await recorder.pauseRide(T0 + 2000);
+    recorder.markHighlight();
+    expect(tick(recorder, 10)).toBeNull();
+    recorder.resumeRide(T0 + 62_000);
+    expect(tick(recorder, 63)).toMatchObject({ isHighlight: true, heartRateBpm: null });
+    expect(recorder.recordTick(null, null, null, T0 + 660_000, 140)?.isHighlight).toBeFalsy();
+    const live = recorder.getLiveStats();
+    expect(live).toMatchObject({ avgHeartRateBpm: (120 + 120 + 140) / 3, maxHeartRateBpm: 140, highlightCount: 2 });
+    const ride = await recorder.stopRide(undefined, T0 + 660_000);
+    expect(store.saved).toEqual(ride?.samples);
+    expect(ride?.stats).toEqual(live);
+    expect(store.finalized[0].stats).toEqual(computeRideStats(store.saved, 100));
+    expect(live.caloriesKcal).toBeGreaterThan(computeRideStats(store.saved).caloriesKcal!);
+  });
+
+  it('persists calibrated inter-tick peaks and resets the window', async () => {
+    const store = new MemoryStore();
+    const recorder = new RideRecorder(store);
+    await recorder.startRide({ nowMs: T0, calibration: { ...BASE, speedOffsetKmh: -2, rpmOffset: 10 } });
+    recorder.updateObd(obd({ speedKmh: 110, rpm: 6600, timestamp: T0 + 300 }));
+    const latest = obd({ speedKmh: 80, rpm: 4800, timestamp: T0 + 900 });
+    expect(recorder.recordTick(latest, null, null, T0 + 1000)).toMatchObject({ speedKmh: 108, rpm: 6610 });
+    expect(recorder.recordTick(latest, null, null, T0 + 2000)).toMatchObject({ speedKmh: 78, rpm: 4810 });
+    const ride = await recorder.stopRide();
+    expect(ride?.stats).toMatchObject({ topSpeedKmh: 108, maxRpm: 6610 });
+    expect(store.saved).toEqual(ride?.samples);
+  });
+
+  it('only auto-pauses after movement, flushes, then resumes on two consecutive moving ticks', async () => {
+    const store = new MemoryStore();
+    const recorder = new RideRecorder(store, { flushEverySamples: 99, flushIntervalMs: 60000 });
+    await recorder.startRide({ nowMs: T0, autoPauseEnabled: true, autoPauseDelaySec: 2 });
+    [0, 0, 0, 0, 10, 0, 4, 0, 1].forEach((speed, i) => tick(recorder, i, speed));
+    expect(recorder.getState()).toBe('recording');
+    tick(recorder, 9, 0);
+    expect(recorder.getPauseReason()).toBe('auto');
+    expect(recorder.getState()).toBe('paused');
+    await settle();
+    expect(store.saved).toHaveLength(10);
+    [0, 8, 4, 5].forEach((speed, i) => expect(tick(recorder, i + 10, speed)).toBeNull());
+    expect(tick(recorder, 14, 7)).toMatchObject({ elapsedMs: 9000, speedKmh: 7 });
+    expect(recorder.getSamples()).toHaveLength(11);
+    expect(recorder.getPauseReason()).toBeNull();
+    expect(recorder.getState()).toBe('recording');
+    await recorder.pauseRide(T0 + 15000);
+    expect(tick(recorder, 16, 15)).toBeNull();
+    expect(tick(recorder, 17, 20)).toBeNull();
+    expect(recorder.getPauseReason()).toBe('manual');
+  });
+
+  it('applies mid-ride settings and ignores OBD while waiting for GPS resume', async () => {
+    const recorder = new RideRecorder(new MemoryStore());
+    await recorder.startRide({ nowMs: T0, autoPauseEnabled: false });
+    tick(recorder, 0, 12);
+    recorder.setAutoPauseConfig({ enabled: true, speedKmh: 4, delaySec: 0 });
+    recorder.setCalibration({ ...BASE, speedSource: 'gps', speedOffsetKmh: 2 });
+    tick(recorder, 1, 0);
+    for (const sec of [2, 3]) {
+      const timestamp = T0 + sec * 1000;
+      expect(recorder.recordTick(obd({ speedKmh: 60, timestamp }), null, null, timestamp)).toBeNull();
+    }
+    expect(tick(recorder, 4, 6)).toBeNull();
+    expect(tick(recorder, 5, 6)?.speedKmh).toBe(6);
+  });
+
+  it('does not auto-pause when both OBD and GPS speed sources expire (signal outage)', async () => {
+    const recorder = new RideRecorder(new MemoryStore());
+    await recorder.startRide({
+      nowMs: T0,
+      autoPauseEnabled: true,
+      autoPauseSpeedKmh: 3,
+      autoPauseDelaySec: 8,
+    });
+    // Initial valid moving fix at 60 km/h
+    const fix = gps({ speedKmh: 60, timestamp: T0 });
+    expect(recorder.recordTick(null, fix, null, T0)?.speedKmh).toBe(60);
+
+    // Next 20 seconds: no new GPS or OBD updates (tunnel / disconnect) -> must NOT auto-pause
+    for (let sec = 1; sec <= 20; sec++) {
+      recorder.recordTick(null, fix, null, T0 + sec * 1000);
+    }
+    expect(recorder.getState()).toBe('recording');
+    expect(recorder.getPauseReason()).toBeNull();
+
+    // Actual measured standstill (0 km/h) for 8s DOES auto-pause
+    for (let sec = 21; sec <= 29; sec++) {
+      const ts = T0 + sec * 1000;
+      recorder.recordTick(null, gps({ speedKmh: 0, timestamp: ts }), null, ts);
+    }
+    expect(recorder.getState()).toBe('paused');
+    expect(recorder.getPauseReason()).toBe('auto');
+  });
 
   it('runs a full ride, excluding paused time and distance', async () => {
     const store = new MemoryStore();
