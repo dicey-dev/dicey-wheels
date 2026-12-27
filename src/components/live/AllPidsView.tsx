@@ -2,7 +2,8 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { PID_REGISTRY } from '@/obd';
-import { colors, fontMono, radii, spacing } from '@/theme/colors';
+import { colors, radii, spacing } from '@/theme/colors';
+import { body, label as labelText, numeral } from '@/theme/typography';
 import { EcuInfo, ObdSnapshot, PidCategory, PidReading } from '@/types';
 import { tapHaptic } from './shared';
 
@@ -111,7 +112,7 @@ export const AllPidsView: React.FC<AllPidsViewProps> = ({ snapshot, ecuInfo, emp
         <SummaryStat label="Supported" value={String(supportedPids?.length ?? 0)} />
         <SummaryStat label="Streaming" value={String(Object.keys(rawReadings).length)} live />
         <View style={styles.protocol}>
-          <Text style={styles.summaryLabel}>PROTOCOL</Text>
+          <Text style={styles.summaryLabel}>Protocol</Text>
           <Text style={styles.protocolValue} numberOfLines={2}>
             {ecuInfo?.protocol ?? '—'}
           </Text>
@@ -200,7 +201,7 @@ const SummaryStat: React.FC<{ label: string; value: string; live?: boolean }> = 
   live = false,
 }) => (
   <View>
-    <Text style={styles.summaryLabel}>{label.toUpperCase()}</Text>
+    <Text style={styles.summaryLabel}>{label}</Text>
     <Text style={[styles.summaryValue, live && value !== '0' && styles.summaryLive]}>{value}</Text>
   </View>
 );
@@ -221,9 +222,9 @@ const PidRowView = React.memo(function PidRowView({
   return (
     <View style={[styles.row, !reading && styles.rowWaiting]}>
       <View style={styles.rowTop}>
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>{pid}</Text>
-        </View>
+        <Text style={styles.pid} numberOfLines={1}>
+          {pid}
+        </Text>
         <Text style={styles.name} numberOfLines={2}>
           {name}
         </Text>
@@ -241,8 +242,8 @@ const PidRowView = React.memo(function PidRowView({
       </View>
       {reading && (
         <View style={styles.rowBottom}>
-          <Text style={styles.meta}>
-            MIN {formatReading(reading.minSeen)} / MAX {formatReading(reading.maxSeen)}
+          <Text style={[styles.meta, styles.range]}>
+            {formatReading(reading.minSeen)} – {formatReading(reading.maxSeen)}
           </Text>
           <Text style={[styles.meta, styles.hex]} numberOfLines={1}>
             {spacedHex(reading.rawHex)}
@@ -254,102 +255,57 @@ const PidRowView = React.memo(function PidRowView({
 });
 
 const styles = StyleSheet.create({
-  container: { flex: 1, gap: spacing.sm },
+  container: { flex: 1, gap: spacing.md },
   summary: {
     flexDirection: 'row',
-    gap: spacing.lg,
-    marginHorizontal: spacing.md,
-    padding: spacing.md,
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
+    gap: spacing.xxl,
+    marginHorizontal: spacing.lg,
+    paddingBottom: spacing.xs,
   },
-  summaryLabel: {
-    color: colors.textSecondary,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-  },
-  summaryValue: {
-    color: colors.text,
-    fontSize: 24,
-    fontWeight: '800',
-    fontFamily: fontMono,
-    fontVariant: ['tabular-nums'],
-  },
+  summaryLabel: labelText,
+  summaryValue: { ...numeral, fontSize: 24 },
   summaryLive: { color: colors.green },
   protocol: { flex: 1 },
-  protocolValue: { color: colors.text, fontSize: 13, fontWeight: '600', marginTop: 4 },
+  protocolValue: { color: colors.text, fontSize: 13, fontWeight: '600', marginTop: spacing.xs },
   search: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    minHeight: 48,
-    marginHorizontal: spacing.md,
-    paddingHorizontal: spacing.md,
+    minHeight: 46,
+    marginHorizontal: spacing.lg,
+    paddingHorizontal: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderRadius: radii.pill,
   },
   searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
-  chips: { gap: spacing.sm, paddingHorizontal: spacing.md },
+  chips: { gap: spacing.xs, paddingHorizontal: spacing.lg },
   chip: {
-    minHeight: 44,
+    minHeight: 38,
     justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: 14,
     borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
   },
-  chipSelected: { backgroundColor: colors.accent, borderColor: colors.accentBright },
-  chipText: { color: colors.textSecondary, fontSize: 13, fontWeight: '700' },
-  chipTextSelected: { color: colors.textInverse },
-  list: { paddingHorizontal: spacing.md, paddingBottom: spacing.xxl, gap: spacing.sm },
-  empty: {
-    color: colors.textSecondary,
-    fontSize: 14,
-    textAlign: 'center',
-    paddingVertical: spacing.xxl,
-  },
+  chipSelected: { backgroundColor: colors.accentMuted },
+  chipText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
+  chipTextSelected: { color: colors.accentBright, fontWeight: '700' },
+  list: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl },
+  empty: { ...body, textAlign: 'center', paddingVertical: spacing.xxxl },
   row: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
+    paddingVertical: 14,
     gap: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
   },
-  rowWaiting: { opacity: 0.6 },
-  rowTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 },
+  rowWaiting: { opacity: 0.55 },
+  rowTop: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md },
   rowBottom: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
-  badge: {
-    backgroundColor: colors.accentMuted,
-    borderRadius: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-  },
-  badgeText: { color: colors.accentBright, fontSize: 12, fontWeight: '700', fontFamily: fontMono },
-  name: { flex: 1, color: colors.text, fontSize: 13, fontWeight: '600' },
-  value: {
-    maxWidth: '45%',
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: '800',
-    fontFamily: fontMono,
-    fontVariant: ['tabular-nums'],
-    textAlign: 'right',
-  },
+  pid: { ...numeral, color: colors.textMuted, fontSize: 12, width: 36 },
+  name: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
+  value: { ...numeral, maxWidth: '45%', fontSize: 18, textAlign: 'right' },
   valueText: { fontSize: 13 },
-  unit: { color: colors.textSecondary, fontSize: 11, fontWeight: '600' },
+  unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
   waiting: { color: colors.textSecondary, fontSize: 12 },
-  meta: {
-    color: colors.textSecondary,
-    fontSize: 11,
-    fontFamily: fontMono,
-    fontVariant: ['tabular-nums'],
-  },
-  hex: { flexShrink: 1, color: colors.textMuted },
+  meta: { ...numeral, color: colors.textMuted, fontSize: 11, fontWeight: '400' },
+  range: { marginLeft: 48 },
+  hex: { flexShrink: 1 },
 });

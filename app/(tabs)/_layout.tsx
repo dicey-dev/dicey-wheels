@@ -1,15 +1,19 @@
 import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  ObdPlugIcon, RouteRibbonIcon, TachIcon, TelemetryPulseIcon,
+} from '@/components/icons/DiceyIcons';
+import { PulseDot } from '@/components/live/PulseDot';
 import { useAppState } from '@/state/AppContext';
 import { colors } from '@/theme/colors';
 
 const tabs = [
-  { name: 'index', title: 'Record', icon: 'speedometer', outline: 'speedometer-outline' },
-  { name: 'live', title: 'Live Data', icon: 'pulse', outline: 'pulse-outline' },
-  { name: 'rides', title: 'Rides', icon: 'map', outline: 'map-outline' },
-  { name: 'garage', title: 'Garage', icon: 'bluetooth', outline: 'bluetooth-outline' },
+  { name: 'index', title: 'Record', Icon: TachIcon },
+  { name: 'live', title: 'Live Data', Icon: TelemetryPulseIcon },
+  { name: 'rides', title: 'Rides', Icon: RouteRibbonIcon },
+  { name: 'garage', title: 'Garage', Icon: ObdPlugIcon },
 ] as const;
 
 export default function TabLayout() {
@@ -21,29 +25,40 @@ const Navigation = memo(function Navigation({ recording, connected }: {
   recording: boolean;
   connected: boolean;
 }) {
+  const { bottom } = useSafeAreaInsets();
   return (
     <Tabs screenOptions={{
       headerShown: false,
       sceneStyle: { backgroundColor: colors.bg },
-      tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border },
-      tabBarActiveTintColor: colors.accent,
+      tabBarStyle: {
+        backgroundColor: colors.bg, borderTopColor: colors.border, borderTopWidth: 1, elevation: 0,
+        height: 64 + bottom, paddingBottom: bottom,
+      },
+      tabBarItemStyle: { paddingVertical: 4 },
+      tabBarActiveTintColor: colors.accentBright,
       tabBarInactiveTintColor: colors.textMuted,
-      tabBarLabelStyle: { fontWeight: '700', fontSize: 11 },
+      tabBarLabelStyle: { fontWeight: '600', fontSize: 11 },
+      tabBarAllowFontScaling: false,
     }}>
-      {tabs.map(({ name, title, icon, outline }) => {
+      {tabs.map(({ name, title, Icon }) => {
         const status = name === 'index' && recording ? 'Recording'
           : name === 'live' && connected ? 'Connected' : null;
         return (
           <Tabs.Screen key={name} name={name} options={{
             title,
             tabBarAccessibilityLabel: status ? `${title}, ${status}` : title,
-            tabBarIcon: ({ color, focused, size }) => (
-              <View>
-                <Ionicons name={focused ? icon : outline} size={size} color={color} />
-                {status && <View style={[styles.dot, {
-                  backgroundColor: name === 'index' ? colors.red : colors.green,
-                }]} />}
-              </View>
+            tabBarIconStyle: styles.icon,
+            tabBarIcon: ({ color, focused }) => (
+              <>
+                {focused && <View style={styles.indicator} />}
+                <Icon size={23} color={color} />
+                {status && (
+                  <View style={styles.dot}>
+                    {name === 'index' ? <PulseDot color={colors.red} size={7} />
+                      : <View style={styles.connected} />}
+                  </View>
+                )}
+              </>
             ),
           }} />
         );
@@ -53,8 +68,10 @@ const Navigation = memo(function Navigation({ recording, connected }: {
 });
 
 const styles = StyleSheet.create({
-  dot: {
-    position: 'absolute', top: -1, right: -5, width: 11, height: 11, borderRadius: 6,
-    borderColor: colors.surface, borderWidth: 2,
+  icon: { width: 48, height: 32, alignItems: 'center', justifyContent: 'center' },
+  indicator: {
+    position: 'absolute', top: -5, width: 24, height: 2.5, borderRadius: 2, backgroundColor: colors.accent,
   },
+  dot: { position: 'absolute', top: 2, right: 7, padding: 2, borderRadius: 6, backgroundColor: colors.bg },
+  connected: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.green },
 });

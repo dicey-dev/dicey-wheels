@@ -756,14 +756,14 @@ describe('calibrated fusion', () => {
     const raw = obd({ speedKmh: 100, rpm: 6000, coolantTempC: 88, batteryVoltage: 14, throttlePct: 25 });
     engine.updateObd(raw);
     engine.updateGps(gps());
-    expect(engine.tick(T0)).toMatchObject({ speedKmh: 92, obdSpeedKmh: 92, gpsSpeedKmh: 47,
+    expect(engine.tick(T0)).toMatchObject({ speedKmh: 92, obdSpeedKmh: 92, gpsSpeedKmh: 50,
       coolantTempC: 86, batteryVoltage: 14.5, rpm: 6050 });
     engine.setCalibration({ ...cal, speedSource: 'gps' });
-    expect(engine.tick(T0 + 1000)).toMatchObject({ speedKmh: 47, rpm: 6050, throttlePct: 25 });
+    expect(engine.tick(T0 + 1000)).toMatchObject({ speedKmh: 50, rpm: 6050, throttlePct: 25 });
     engine.setCalibration({ ...cal, speedSource: 'obd' });
     expect(engine.tick(T0 + 4000).speedKmh).toBe(0);
     engine.setCalibration(cal);
-    expect(engine.tick(T0 + 4000).speedKmh).toBe(47);
+    expect(engine.tick(T0 + 4000).speedKmh).toBe(50);
     expect(raw.speedKmh).toBe(100);
   });
 
@@ -919,8 +919,8 @@ describe('RideRecorder', () => {
       const timestamp = T0 + sec * 1000;
       expect(recorder.recordTick(obd({ speedKmh: 60, timestamp }), null, null, timestamp)).toBeNull();
     }
-    expect(tick(recorder, 4, 4)).toBeNull();
-    expect(tick(recorder, 5, 4)?.speedKmh).toBe(6);
+    expect(tick(recorder, 4, 6)).toBeNull();
+    expect(tick(recorder, 5, 6)?.speedKmh).toBe(6);
   });
 
   it('runs a full ride, excluding paused time and distance', async () => {

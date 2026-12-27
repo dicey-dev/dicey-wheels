@@ -297,9 +297,8 @@ export class SensorFusionEngine {
     const obd = this.obd?.connected && nowMs - this.obd.timestamp <= OBD_FRESH_MS ? this.obd : null;
     const obdSpeed = this.readObdSpeed(obd, nowMs);
     const gps = this.gpsSpeed;
-    const gpsSpeed = gps && nowMs - gps.measuredAtMs <= GPS_SPEED_FRESH_MS
-      ? { ...gps, speedKmh: applySpeedCalibration(gps.speedKmh, this.calibration)! }
-      : null;
+    // Calibration offsets correct OBD wheel-speed bias; GPS stays the uncalibrated reference.
+    const gpsSpeed = gps && nowMs - gps.measuredAtMs <= GPS_SPEED_FRESH_MS ? gps : null;
     const source = this.calibration.speedSource;
     const speed = source === 'gps' ? gpsSpeed : source === 'obd' ? obdSpeed : obdSpeed ?? gpsSpeed;
     return { obd, obdSpeed, gpsSpeed, speed };

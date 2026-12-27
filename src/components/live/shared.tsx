@@ -2,7 +2,6 @@ import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Linking,
   Pressable,
   StyleProp,
   StyleSheet,
@@ -13,9 +12,17 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
-import { AppContextValue, GpsLockStatus } from '@/state/AppContext';
-import { colors, fontMono, radii, spacing } from '@/theme/colors';
-import { AppSettings, BluetoothDeviceInfo, ObdConnectionState } from '@/types';
+import { AppContextValue } from '@/state/AppContext';
+import { OBD_FRESH_MS } from '@/telemetry/sensorFusion';
+import { colors, radii, spacing } from '@/theme/colors';
+import { body, heading, label as labelText, numeral } from '@/theme/typography';
+import {
+  AppSettings,
+  ObdConnectionState,
+  ObdSnapshot,
+  SpeedSourcePreference,
+  TelemetrySample,
+} from '@/types';
 
 export const COOLANT_WARNING_C = 104;
 export const BATTERY_WARNING_V = 12.2;
@@ -57,6 +64,22 @@ export function errorText(error: unknown): string {
 export function tachShiftRpm(settings: AppSettings): number {
   const { redlineRpm, shiftLightRpm } = settings.bikeProfile;
   return settings.shiftLightEnabled ? shiftLightRpm : Math.max(redlineRpm + 500, 10000);
+}
+
+/**
+ * The ECU refreshes faster than the fused 1 Hz sample, so prefer it while it is fresh and the
+ * rider has not chosen GPS. Everything else follows the fusion engine's decision.
+ */
+export function liveSpeedKmh(
+  snapshot: ObdSnapshot,
+  sample: TelemetrySample | null,
+  source: SpeedSourcePreference
+): number {
+  if (source !== 'gps' && snapshot.connected && snapshot.speedKmh !== null) {
+    const readAt = snapshot.rawReadings['010D']?.timestamp ?? snapshot.timestamp;
+    if (Date.now() - readAt <= OBD_FRESH_MS) return snapshot.speedKmh;
+  }
+  return sample?.speedKmh ?? 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -107,179 +130,16 @@ export function useSimulatorLauncher(connectSimulator: AppContextValue['connectS
 }
 
 // ---------------------------------------------------------------------------
-// Status pills
-// ---------------------------------------------------------------------------
-
-interface PillTone {
-  color: string;
-  title: string;
-  detail: string;
-  busy?: boolean;
-}
-
-function describeObd(
-  state: ObdConnectionState,
-  device: BluetoothDeviceInfo | null,
-  batteryVoltage: number | null
-): PillTone {
-  switch (state) {
-    case 'connected': {
-      const volts = batteryVoltage !== null ? `${batteryVoltage.toFixed(1)} V` : null;
-      if (device?.transport === 'simulator') {
-        return {
-          color: colors.cyan,
-          title: 'SIMULATOR',
-          detail: volts ? `Demo mode · ${volts}` : 'Demo mode',
-        };
-      }
-      const name = device?.name || 'OBD adapter';
-      return {
-        color: colors.green,
-        title: 'CONNECTED',
-        detail: volts ? `${volts} · ${name}` : name,
-      };
-    }
-    case 'scanning':
-      return { color: colors.amber, title: 'SCANNING', detail: 'Finding adapters', busy: true };
-    case 'connecting':
-      return {
-        color: colors.amber,
-        title: 'CONNECTING',
-        detail: device?.name || 'OBD adapter',
-        busy: true,
-      };
-    case 'initializing':
-      return { color: colors.amber, title: 'INITIALIZING', detail: 'Talking to ECU', busy: true };
-    case 'error':
-      return { color: colors.red, title: 'OBD LINK LOST', detail: 'Tap to reconnect' };
-    case 'disconnected':
-      return { color: colors.textMuted, title: 'CONNECT OBD', detail: 'Tap to pair adapter' };
-  }
-}
-
-function describeGps(status: GpsLockStatus, accuracyM: number | null): PillTone {
-  switch (status) {
-    case 'locked':
-      return {
-        color: colors.green,
-        title: 'GPS LOCKED',
-        detail: accuracyM !== null ? `±${Math.round(accuracyM)} m` : 'Position fixed',
-      };
-    case 'simulated':
-      return { color: colors.cyan, title: 'GPS SIM', detail: 'Demo route' };
-    case 'searching':
-      return { color: colors.amber, title: 'GPS SEARCH', detail: 'Acquiring', busy: true };
-    case 'denied':
-      return { color: colors.red, title: 'GPS DENIED', detail: 'Tap to enable' };
-    case 'idle':
-      return { color: colors.textMuted, title: 'GPS OFF', detail: 'Tap to enable' };
-  }
-}
-
-const StatusPill: React.FC<
-  PillTone & {
-    icon: IconName;
-    onPress?: () => void;
-    accessibilityHint?: string;
-    style?: StyleProp<ViewStyle>;
-  }
-> = ({ color, title, detail, busy, icon, onPress, accessibilityHint, style }) => (
-  <Pressable
-    onPress={onPress}
-    disabled={!onPress}
-    accessibilityRole={onPress ? 'button' : 'text'}
-    accessibilityLabel={`${title}, ${detail}`}
-    accessibilityHint={onPress ? accessibilityHint : undefined}
-    style={({ pressed }) => [styles.pill, pressed && styles.pressed, style]}
-  >
-    <Ionicons name={icon} size={18} color={color} />
-    <View style={styles.pillText}>
-      <Text style={styles.pillTitle} numberOfLines={1}>
-        {title}
-      </Text>
-      <Text style={styles.pillDetail} numberOfLines={1}>
-        {detail}
-      </Text>
-    </View>
-    {busy ? (
-      <ActivityIndicator size="small" color={color} />
-    ) : (
-      <View style={[styles.dot, { backgroundColor: color }]} />
-    )}
-  </Pressable>
-);
-
-export const ObdStatusPill = React.memo(function ObdStatusPill({
-  state,
-  device,
-  batteryVoltage,
-  onPress,
-  style,
-}: {
-  state: ObdConnectionState;
-  device: BluetoothDeviceInfo | null;
-  batteryVoltage: number | null;
-  onPress: () => void;
-  style?: StyleProp<ViewStyle>;
-}) {
-  return (
-    <StatusPill
-      {...describeObd(state, device, batteryVoltage)}
-      icon="bluetooth"
-      onPress={onPress}
-      accessibilityHint="Opens the garage to manage the adapter"
-      style={style}
-    />
-  );
-});
-
-export const GpsStatusPill = React.memo(function GpsStatusPill({
-  status,
-  accuracyM,
-  requestLocationPermission,
-  style,
-}: {
-  status: GpsLockStatus;
-  accuracyM: number | null;
-  requestLocationPermission: () => Promise<boolean>;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const enable = async () => {
-    tapHaptic();
-    if (await requestLocationPermission()) return;
-    Alert.alert(
-      'GPS is not available',
-      'Allow precise location for Dicey Wheels and make sure location is switched on.',
-      [
-        { text: 'Not now', style: 'cancel' },
-        { text: 'Open settings', onPress: () => void Linking.openSettings().catch(() => {}) },
-      ]
-    );
-  };
-  const live = status === 'locked' || status === 'simulated';
-  return (
-    <StatusPill
-      {...describeGps(status, accuracyM)}
-      icon="navigate"
-      onPress={live ? undefined : enable}
-      accessibilityHint="Requests location access"
-      style={style}
-    />
-  );
-});
-
-// ---------------------------------------------------------------------------
 // Controls
 // ---------------------------------------------------------------------------
 
-type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'cyan' | 'ghost';
+type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
-const BUTTON_COLORS: Record<ButtonVariant, { bg: string; border: string; fg: string }> = {
-  primary: { bg: colors.accent, border: colors.accentBright, fg: colors.textInverse },
-  secondary: { bg: colors.surfaceHighlight, border: colors.border, fg: colors.text },
-  danger: { bg: '#B91C1C', border: colors.red, fg: '#FFFFFF' },
-  cyan: { bg: colors.cyanMuted, border: colors.cyan, fg: colors.cyan },
-  ghost: { bg: 'transparent', border: 'transparent', fg: colors.textSecondary },
+const BUTTON_COLORS: Record<ButtonVariant, { bg: string; fg: string }> = {
+  primary: { bg: colors.accent, fg: colors.textInverse },
+  secondary: { bg: colors.fill, fg: colors.text },
+  danger: { bg: colors.redMuted, fg: colors.red },
+  ghost: { bg: 'transparent', fg: colors.textSecondary },
 };
 
 export const ActionButton: React.FC<{
@@ -313,7 +173,7 @@ export const ActionButton: React.FC<{
       style={({ pressed }) => [
         styles.button,
         size === 'lg' && styles.buttonLg,
-        { backgroundColor: palette.bg, borderColor: palette.border },
+        { backgroundColor: palette.bg },
         blocked && styles.blocked,
         pressed && styles.pressed,
         style,
@@ -322,7 +182,7 @@ export const ActionButton: React.FC<{
       {busy ? (
         <ActivityIndicator size="small" color={palette.fg} />
       ) : icon ? (
-        <Ionicons name={icon} size={size === 'lg' ? 24 : 18} color={palette.fg} />
+        <Ionicons name={icon} size={size === 'lg' ? 20 : 17} color={palette.fg} />
       ) : null}
       <Text
         style={[styles.buttonText, size === 'lg' && styles.buttonTextLg, { color: palette.fg }]}
@@ -370,6 +230,7 @@ export function SegmentedControl<T extends string>({
             <Text
               style={[styles.segmentText, selected && styles.segmentTextSelected]}
               numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
             >
               {option.label}
             </Text>
@@ -385,7 +246,7 @@ export const SectionTitle: React.FC<{ title: string; trailing?: React.ReactNode 
   trailing,
 }) => (
   <View style={styles.sectionRow}>
-    <Text style={styles.sectionTitle}>{title.toUpperCase()}</Text>
+    <Text style={styles.sectionTitle}>{title}</Text>
     {trailing}
   </View>
 );
@@ -393,11 +254,14 @@ export const SectionTitle: React.FC<{ title: string; trailing?: React.ReactNode 
 /** Shown wherever live data needs a connection first. */
 export const ConnectPrompt = React.memo(function ConnectPrompt({
   state,
+  reconnecting,
   launching,
   onConnect,
   onSimulate,
 }: {
   state: ObdConnectionState;
+  /** Auto-connect is watching for the last adapter. */
+  reconnecting: boolean;
   launching: boolean;
   onConnect: () => void;
   onSimulate: () => void;
@@ -406,27 +270,30 @@ export const ConnectPrompt = React.memo(function ConnectPrompt({
   return (
     <View style={styles.prompt}>
       <Text style={styles.promptTitle}>
-        {busy ? 'Connecting…' : state === 'error' ? 'OBD link lost' : 'No bike connected'}
+        {busy
+          ? 'Connecting…'
+          : reconnecting
+            ? 'Waiting for your bike'
+            : state === 'error'
+              ? 'OBD link lost'
+              : 'No bike connected'}
       </Text>
       <Text style={styles.promptBody}>
         {busy
           ? 'Reading the ECU parameter list. This can take a few seconds.'
-          : 'Connect your OBD2 adapter with the ignition on, or try the virtual bike.'}
+          : reconnecting
+            ? 'Turn the ignition on and the adapter connects by itself.'
+            : 'Connect your OBD-II adapter with the ignition on, or try the virtual bike.'}
       </Text>
       {!busy && (
         <View style={styles.promptActions}>
           <ActionButton
-            label="Connect in Garage"
-            icon="bluetooth"
+            label="Open Garage"
             variant="primary"
             onPress={onConnect}
+            style={styles.promptAction}
           />
-          <ActionButton
-            label="Launch Virtual Scrambler"
-            icon="game-controller"
-            variant="cyan"
-            onPress={onSimulate}
-          />
+          <ActionButton label="Virtual bike" onPress={onSimulate} style={styles.promptAction} />
         </View>
       )}
     </View>
@@ -474,12 +341,12 @@ export const LeanGauge = React.memo(function LeanGauge({
       accessible
       accessibilityLabel={`Lean angle ${formatLean(leanDeg)}`}
     >
-      <Text style={styles.tileLabel}>LEAN ANGLE</Text>
+      <Text style={styles.tileLabel}>Lean</Text>
       <Svg width={width} height={height}>
         <Path
           d={`M ${arcStart.x} ${arcStart.y} A ${r} ${r} 0 0 1 ${arcEnd.x} ${arcEnd.y}`}
           stroke={colors.surfaceHighlight}
-          strokeWidth={6}
+          strokeWidth={5}
           strokeLinecap="round"
           fill="none"
         />
@@ -487,7 +354,7 @@ export const LeanGauge = React.memo(function LeanGauge({
           <Path
             d={`M ${top.x} ${top.y} A ${r} ${r} 0 0 ${shown > 0 ? 1 : 0} ${tip.x} ${tip.y}`}
             stroke={color}
-            strokeWidth={6}
+            strokeWidth={5}
             strokeLinecap="round"
             fill="none"
           />
@@ -512,7 +379,7 @@ export const LeanGauge = React.memo(function LeanGauge({
       </Svg>
       <Text style={styles.leanValue}>{formatLean(leanDeg)}</Text>
       <Text style={styles.leanMax} numberOfLines={1}>
-        MAX L {Math.round(maxLeftDeg)}° R {Math.round(maxRightDeg)}°
+        Max L{Math.round(maxLeftDeg)}° R{Math.round(maxRightDeg)}°
       </Text>
     </View>
   );
@@ -520,28 +387,7 @@ export const LeanGauge = React.memo(function LeanGauge({
 
 const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
-  blocked: { opacity: 0.45 },
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    minHeight: 48,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  pillText: { flex: 1 },
-  pillTitle: { color: colors.text, fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
-  pillDetail: {
-    color: colors.textSecondary,
-    fontSize: 11,
-    marginTop: 1,
-    fontVariant: ['tabular-nums'],
-  },
-  dot: { width: 9, height: 9, borderRadius: 5 },
+  blocked: { opacity: 0.4 },
   button: {
     minHeight: 48,
     flexDirection: 'row',
@@ -549,82 +395,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
-    borderRadius: radii.md,
-    borderWidth: 1,
+    borderRadius: radii.pill,
   },
-  buttonLg: { minHeight: 66, borderRadius: radii.lg },
-  buttonText: { fontSize: 14, fontWeight: '800', flexShrink: 1 },
-  buttonTextLg: { fontSize: 16, fontWeight: '900', letterSpacing: 0.4 },
+  buttonLg: { minHeight: 60 },
+  buttonText: { fontSize: 14, fontWeight: '700', flexShrink: 1 },
+  buttonTextLg: { fontSize: 15, fontWeight: '800', letterSpacing: 0.3 },
   segments: {
     flexDirection: 'row',
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderRadius: radii.pill,
     padding: 3,
-    gap: 3,
   },
   segment: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 38,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radii.sm + 1,
+    borderRadius: radii.pill,
     paddingHorizontal: spacing.xs,
   },
-  segmentSelected: { backgroundColor: colors.accent },
-  segmentText: { color: colors.textSecondary, fontSize: 13, fontWeight: '700' },
-  segmentTextSelected: { color: colors.textInverse, fontWeight: '900' },
+  segmentSelected: { backgroundColor: colors.surfaceHighlight },
+  segmentText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
+  segmentTextSelected: { color: colors.accentBright, fontWeight: '700' },
   sectionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     minHeight: 24,
   },
-  sectionTitle: {
-    color: colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-  prompt: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.lg,
-  },
-  promptTitle: { color: colors.text, fontSize: 17, fontWeight: '800' },
-  promptBody: { color: colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 4 },
-  promptActions: { gap: spacing.sm, marginTop: spacing.md },
-  tileLabel: {
-    color: colors.textSecondary,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.7,
-  },
-  leanCard: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingVertical: spacing.sm,
-  },
-  leanValue: {
-    color: colors.text,
-    fontSize: 22,
-    fontWeight: '800',
-    fontFamily: fontMono,
-    fontVariant: ['tabular-nums'],
-    marginTop: 2,
-  },
-  leanMax: {
-    color: colors.textMuted,
-    fontSize: 10,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-    marginTop: 2,
-  },
+  sectionTitle: heading,
+  prompt: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.xl },
+  promptTitle: heading,
+  promptBody: { ...body, marginTop: spacing.xs },
+  promptActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
+  promptAction: { flex: 1 },
+  tileLabel: labelText,
+  leanCard: { alignItems: 'center', justifyContent: 'center', gap: 2 },
+  leanValue: { ...numeral, fontSize: 22 },
+  leanMax: { color: colors.textMuted, fontSize: 11, fontVariant: ['tabular-nums'] },
 });

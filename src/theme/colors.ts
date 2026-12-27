@@ -1,39 +1,43 @@
 /**
- * Triumph Scrambler 400X Cockpit Design System
- * Obsidian carbon surfaces, heritage Triumph copper-amber accents,
- * high-contrast sunlight-readable telemetry typography.
+ * Dicey Wheels cockpit design system.
+ * Deep obsidian canvas, matte cards, hairline separators. Heritage copper marks the primary
+ * action and the active state only, so it always means "this one".
  */
 export const colors = {
   // Surfaces
-  bg: '#0B0D10',
-  surface: '#12161C',
-  surfaceElevated: '#1A2029',
-  surfaceHighlight: '#232B37',
-  border: '#262F3D',
-  borderSubtle: '#1C222D',
+  bg: '#090B0E',
+  surface: '#12161D',
+  surfaceElevated: '#191F28',
+  surfaceHighlight: '#232B36',
+  /** Neutral control background; sits on the canvas and on cards alike. */
+  fill: 'rgba(255, 255, 255, 0.07)',
+  /** Controls floating over map tiles. */
+  scrim: 'rgba(12, 15, 20, 0.9)',
+  border: 'rgba(255, 255, 255, 0.08)',
+  borderSubtle: 'rgba(255, 255, 255, 0.05)',
 
   // Triumph Scrambler Brand Accents
-  accent: '#E87A24', // Scrambler Copper / Burnt Orange
+  accent: '#E87A24', // Heritage copper
   accentBright: '#FF9442',
-  accentMuted: 'rgba(232, 122, 36, 0.16)',
+  accentMuted: 'rgba(232, 122, 36, 0.14)',
   gold: '#F5A623',
 
   // Telemetry Status Colors
-  green: '#22C55E',
-  greenMuted: 'rgba(34, 197, 94, 0.16)',
-  cyan: '#38BDF8',
-  cyanMuted: 'rgba(56, 189, 248, 0.16)',
-  amber: '#F59E0B',
-  amberMuted: 'rgba(245, 158, 11, 0.16)',
-  red: '#EF4444',
-  redMuted: 'rgba(239, 68, 68, 0.18)',
-  purple: '#A855F7',
+  green: '#2FCB6B',
+  greenMuted: 'rgba(47, 203, 107, 0.14)',
+  cyan: '#4CC2FA',
+  cyanMuted: 'rgba(76, 194, 250, 0.14)',
+  amber: '#F7AE2B',
+  amberMuted: 'rgba(247, 174, 43, 0.14)',
+  red: '#F4524D',
+  redMuted: 'rgba(244, 82, 77, 0.16)',
+  purple: '#B06BF8',
 
-  // Typography
-  text: '#F3F4F6',
-  textSecondary: '#9CA3AF',
-  textMuted: '#6B7280',
-  textInverse: '#0B0D10',
+  // Typography. Muted text still clears 4.5:1 on cards so it survives sunlight.
+  text: '#F5F6F8',
+  textSecondary: '#A9B2BF',
+  textMuted: '#7F8998',
+  textInverse: '#090B0E',
 } as const;
 
 export const spacing = {
@@ -43,13 +47,14 @@ export const spacing = {
   lg: 16,
   xl: 20,
   xxl: 24,
+  xxxl: 32,
 } as const;
 
 export const radii = {
   sm: 8,
   md: 12,
-  lg: 16,
-  xl: 22,
+  lg: 18,
+  xl: 24,
   pill: 999,
 } as const;
 

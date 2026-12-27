@@ -15,7 +15,8 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import { TelemetrySample, UnitSystem } from '@/types';
-import { colors, fontMono, radii, spacing } from '@/theme/colors';
+import { colors, radii, spacing } from '@/theme/colors';
+import { label as labelText, numeral } from '@/theme/typography';
 import {
   convertElevation,
   convertSpeed,
@@ -26,7 +27,7 @@ import {
   tempUnitLabel,
 } from '@/config/bikeProfile';
 
-export type ChartMetricKey = 'speed' | 'rpm' | 'accel' | 'throttle' | 'elevation' | 'coolant';
+export type ChartMetricKey = 'speed' | 'rpm' | 'accel' | 'throttle' | 'elevation' | 'coolant' | 'heartRate';
 
 export interface TelemetryChartProps {
   samples: TelemetrySample[];
@@ -95,6 +96,14 @@ function getSpec(metric: ChartMetricKey, units: UnitSystem): MetricSpec {
         unit: tempUnitLabel(units),
         color: colors.red,
         extract: (s) => (s.coolantTempC !== null ? convertTemp(s.coolantTempC, units) : null),
+        format: (v) => v.toFixed(0),
+      };
+    case 'heartRate':
+      return {
+        label: 'Heart Rate',
+        unit: 'bpm',
+        color: colors.red,
+        extract: (s) => s.heartRateBpm ?? null,
         format: (v) => v.toFixed(0),
       };
   }
@@ -213,8 +222,7 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <View>
-          <Text style={styles.title}>{spec.label.toUpperCase()}</Text>
+          <Text style={styles.title}>{spec.label}</Text>
           {activeSample && activeVal !== null ? (
             <Text style={[styles.readout, { color: spec.color }]}>
               {spec.format(activeVal)} {spec.unit}{' '}
@@ -222,12 +230,10 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
             </Text>
           ) : (
             <Text style={styles.statsSub}>
-              MAX {spec.format(series.dataMaxV)} · AVG {spec.format(series.avgV)} · MIN{' '}
-              {spec.format(series.dataMinV)} {spec.unit}
+              {spec.format(series.dataMinV)} – {spec.format(series.dataMaxV)} {spec.unit}
+              <Text style={styles.timeSub}> · avg {spec.format(series.avgV)}</Text>
             </Text>
           )}
-        </View>
-        <Text style={styles.hint}>Drag to scrub</Text>
       </View>
 
       <View
@@ -243,13 +249,13 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
           <Svg width={width} height={height}>
             <Defs>
               <LinearGradient id={`grad-${metric}`} x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={spec.color} stopOpacity="0.32" />
-                <Stop offset="1" stopColor={spec.color} stopOpacity="0.02" />
+                <Stop offset="0" stopColor={spec.color} stopOpacity="0.22" />
+                <Stop offset="1" stopColor={spec.color} stopOpacity="0" />
               </LinearGradient>
             </Defs>
 
             {/* Horizontal reference grid */}
-            {[0, 0.5, 1].map((f) => {
+            {[0.5, 1].map((f) => {
               const y = PAD_TOP + f * plotH;
               return (
                 <Line
@@ -281,7 +287,7 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
             <Path
               d={linePath}
               stroke={spec.color}
-              strokeWidth={2.2}
+              strokeWidth={2}
               fill="none"
               strokeLinejoin="round"
             />
@@ -315,56 +321,12 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
 };
 
 const styles = StyleSheet.create({
-  container: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: spacing.xs,
-  },
-  title: {
-    color: colors.textSecondary,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-  },
-  readout: {
-    fontSize: 15,
-    fontWeight: '800',
-    fontFamily: fontMono,
-    fontVariant: ['tabular-nums'],
-    marginTop: 2,
-  },
-  timeSub: {
-    color: colors.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  statsSub: {
-    color: colors.text,
-    fontSize: 11,
-    fontFamily: fontMono,
-    fontVariant: ['tabular-nums'],
-    marginTop: 2,
-  },
-  hint: {
-    color: colors.textMuted,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  empty: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyText: {
-    color: colors.textMuted,
-    fontSize: 12,
-  },
+  container: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.lg },
+  header: { marginBottom: spacing.sm },
+  title: labelText,
+  readout: { ...numeral, fontSize: 16, marginTop: 3 },
+  timeSub: { color: colors.textSecondary, fontWeight: '400' },
+  statsSub: { ...numeral, fontSize: 16, marginTop: 3 },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  emptyText: { color: colors.textMuted, fontSize: 13 },
 });

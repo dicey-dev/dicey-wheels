@@ -2,7 +2,8 @@ import React from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AppContextValue } from '@/state/AppContext';
-import { colors, fontMono, radii, spacing } from '@/theme/colors';
+import { colors, radii, spacing } from '@/theme/colors';
+import { body, numeral } from '@/theme/typography';
 import { DtcCode, EcuInfo, ObdLogEntry } from '@/types';
 import { ObdTerminal } from './ObdTerminal';
 import { ActionButton, BATTERY_WARNING_V, IconName, SectionTitle } from './shared';
@@ -56,7 +57,7 @@ const EcuCard = React.memo(function EcuCard({
   const lowBattery = volts !== null && volts < BATTERY_WARNING_V;
   return (
     <View style={styles.section}>
-      <SectionTitle title="ECU info" />
+      <SectionTitle title="Engine control unit" />
       <View style={styles.card}>
         <InfoRow label="VIN" value={ecuInfo?.vin} />
         <InfoRow label="Calibration ID" value={ecuInfo?.calibrationId} />
@@ -119,8 +120,7 @@ const TroubleCodes: React.FC<{
       />
       <View style={styles.actions}>
         <ActionButton
-          label="Scan DTCs"
-          icon="search"
+          label="Scan codes"
           variant="primary"
           busy={busy === 'scan'}
           disabled={!connected || busy !== null}
@@ -128,8 +128,7 @@ const TroubleCodes: React.FC<{
           style={styles.action}
         />
         <ActionButton
-          label="Clear DTCs"
-          icon="trash-outline"
+          label="Clear codes"
           busy={busy === 'clear'}
           disabled={!connected || busy !== null}
           onPress={dtc.confirmClear}
@@ -162,7 +161,7 @@ const TroubleCodes: React.FC<{
         <Notice
           icon="checkmark-circle"
           color={colors.green}
-          title="No Fault Codes Found"
+          title="No fault codes"
           body="The ECU returned no stored or pending codes."
         />
       )}
@@ -174,7 +173,7 @@ const DtcRow: React.FC<{ code: DtcCode }> = ({ code }) => {
   const stored = code.status === 'stored';
   const color = stored ? colors.red : colors.amber;
   return (
-    <View style={[styles.card, styles.dtc, { borderColor: color }]}>
+    <View style={[styles.card, styles.dtc]}>
       <View style={styles.dtcTop}>
         <Text style={styles.dtcCode} selectable>
           {code.code}
@@ -186,7 +185,7 @@ const DtcRow: React.FC<{ code: DtcCode }> = ({ code }) => {
           ]}
         >
           <Text style={[styles.severityText, { color }]}>
-            {stored ? 'STORED FAULT' : 'PENDING'}
+            {stored ? 'Stored' : 'Pending'}
           </Text>
         </View>
         <Text style={styles.system}>{code.system}</Text>
@@ -202,8 +201,8 @@ const Notice: React.FC<{ icon: IconName; color: string; title: string; body: str
   title,
   body,
 }) => (
-  <View style={[styles.card, styles.notice, { borderColor: color }]}>
-    <Ionicons name={icon} size={26} color={color} />
+  <View style={[styles.card, styles.notice]}>
+    <Ionicons name={icon} size={24} color={color} />
     <View style={styles.noticeText}>
       <Text style={[styles.noticeTitle, { color }]}>{title}</Text>
       <Text style={styles.noticeBody}>{body}</Text>
@@ -212,56 +211,48 @@ const Notice: React.FC<{ icon: IconName; color: string; title: string; body: str
 );
 
 const styles = StyleSheet.create({
-  content: { paddingHorizontal: spacing.md, paddingBottom: spacing.xxl, gap: spacing.xl },
-  section: { gap: spacing.sm },
+  content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl, gap: spacing.xxxl },
+  section: { gap: spacing.md },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: spacing.md,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.lg,
   },
   infoRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: spacing.lg,
-    paddingVertical: spacing.sm + 2,
+    paddingVertical: 13,
     borderBottomWidth: 1,
-    borderBottomColor: colors.borderSubtle,
+    borderBottomColor: colors.border,
   },
   infoRowLast: { borderBottomWidth: 0 },
-  infoLabel: { color: colors.textSecondary, fontSize: 13 },
-  infoValue: {
-    flex: 1,
-    textAlign: 'right',
-    fontSize: 13,
-    fontWeight: '700',
-    fontFamily: fontMono,
-  },
-  scanTime: { color: colors.textMuted, fontSize: 11, fontVariant: ['tabular-nums'] },
+  infoLabel: { color: colors.textSecondary, fontSize: 14 },
+  infoValue: { ...numeral, flex: 1, textAlign: 'right', fontSize: 13 },
+  scanTime: { color: colors.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] },
   actions: { flexDirection: 'row', gap: spacing.sm },
   action: { flex: 1 },
-  hint: { color: colors.textSecondary, fontSize: 13, paddingVertical: spacing.xs },
-  dtc: { paddingVertical: spacing.md, gap: 6 },
-  dtcTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  dtcCode: { color: colors.text, fontSize: 20, fontWeight: '900', fontFamily: fontMono },
-  severity: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3 },
-  severityText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.5 },
+  hint: body,
+  dtc: { paddingVertical: spacing.lg, gap: spacing.sm },
+  dtcTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  dtcCode: { ...numeral, fontSize: 20 },
+  severity: { borderRadius: radii.pill, paddingHorizontal: 10, paddingVertical: 3 },
+  severityText: { fontSize: 11, fontWeight: '700' },
   system: {
     marginLeft: 'auto',
-    color: colors.textSecondary,
+    color: colors.textMuted,
     fontSize: 12,
     textTransform: 'capitalize',
   },
-  dtcDescription: { color: colors.text, fontSize: 13, lineHeight: 19 },
+  dtcDescription: { color: colors.text, fontSize: 14, lineHeight: 20 },
   notice: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    paddingVertical: spacing.md,
+    paddingVertical: spacing.lg,
   },
   noticeText: { flex: 1 },
-  noticeTitle: { fontSize: 15, fontWeight: '800' },
-  noticeBody: { color: colors.textSecondary, fontSize: 13, lineHeight: 18, marginTop: 2 },
+  noticeTitle: { fontSize: 15, fontWeight: '700' },
+  noticeBody: { ...body, marginTop: 2 },
 });

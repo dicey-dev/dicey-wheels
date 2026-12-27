@@ -3,7 +3,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { convertDistance, convertTemp, distanceUnitLabel, tempUnitLabel } from '@/config/bikeProfile';
 import { PID_DEFINITIONS } from '@/obd/pidRegistry';
-import { colors, fontMono, radii, spacing } from '@/theme/colors';
+import { colors, radii, spacing } from '@/theme/colors';
+import { label, numeral } from '@/theme/typography';
 import type { TelemetrySample, UnitSystem } from '@/types';
 
 const pidUnits = new Map(PID_DEFINITIONS.map(pid => [pid.shortName, pid.unit]));
@@ -72,9 +73,9 @@ export const ParameterSummary = memo(function ParameterSummary({ samples, units 
     <View style={styles.panel}>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} style={styles.header}
         onPress={() => setExpanded(open => !open)}>
-        <Ionicons name="hardware-chip-outline" color={colors.accentBright} size={20} />
-        <Text style={styles.title}>Extra parameters ({rows.length})</Text>
-        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} color={colors.text} size={18} />
+        <Text style={styles.title}>Extra parameters</Text>
+        <Text style={styles.count}>{rows.length}</Text>
+        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} color={colors.textMuted} size={18} />
       </Pressable>
       {expanded && (
         <>
@@ -90,18 +91,16 @@ export const ParameterSummary = memo(function ParameterSummary({ samples, units 
 });
 
 const styles = StyleSheet.create({
-  panel: {
-    borderColor: colors.border, borderWidth: 1, borderRadius: radii.md,
-    paddingHorizontal: spacing.md, backgroundColor: colors.surface,
-  },
-  header: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center', minHeight: 56 },
-  title: { fontSize: 16, fontWeight: '700', color: colors.text, flex: 1 },
+  panel: { borderRadius: radii.lg, paddingHorizontal: spacing.lg, backgroundColor: colors.surface },
+  header: { flexDirection: 'row', gap: spacing.md, alignItems: 'center', minHeight: 56 },
+  title: { fontSize: 15, fontWeight: '600', color: colors.text, flex: 1 },
+  count: { ...numeral, color: colors.textSecondary, fontSize: 14 },
   row: {
     flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: spacing.md,
-    borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border, borderTopWidth: 1,
   },
   name: { flex: 1.7, color: colors.textSecondary, fontWeight: '600', fontSize: 12 },
-  label: { flex: 1, color: colors.textSecondary, fontSize: 12, textAlign: 'right' },
-  value: { flex: 1, textAlign: 'right', fontFamily: fontMono, color: colors.text, fontSize: 12 },
+  label: { ...label, flex: 1, textAlign: 'right' },
+  value: { ...numeral, flex: 1, textAlign: 'right', fontSize: 12 },
   status: { flex: 3, color: colors.text, textAlign: 'right', fontSize: 12 },
 });
