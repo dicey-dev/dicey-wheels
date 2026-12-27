@@ -14,6 +14,7 @@ import {
 } from '@/config/bikeProfile';
 import { GearEstimator } from './gearEstimator';
 import { AccelEstimator, haversineDistanceKm, LeanAngleEstimator } from './kinematics';
+import { HEART_RATE_FRESH_MS, isHeartRate } from './watchMetrics';
 import { hasValidPosition } from './rideStats';
 
 /** OBD data older than this is ignored and GPS takes over. */
@@ -154,6 +155,8 @@ export class SensorFusionEngine {
   private obd: ObdSnapshot | null = null;
   private gps: GpsSample | null = null;
   private lastValidGps: GpsSample | null = null;
+  private heartRate: { bpm: number; timestamp: number } | null = null;
+  private highlightPending = false;
   private imu: ImuSample | null = null;
   private acceptedGps: SpeedReading | null = null;
   private pendingGps: SpeedReading | null = null;
@@ -182,6 +185,8 @@ export class SensorFusionEngine {
     this.gps = null;
     this.lastValidGps = null;
     this.imu = null;
+    this.heartRate = null;
+    this.highlightPending = false;
     this.acceptedGps = this.pendingGps = this.gpsSpeed = null;
     this.elapsedMs = 0;
     this.distanceKm = 0;
@@ -305,6 +310,14 @@ export class SensorFusionEngine {
     return this.speeds(nowMs).speed?.speedKmh ?? 0;
   }
 
+  updateHeartRate(bpm: number | null, timestampMs = Date.now()): void {
+    this.heartRate = isHeartRate(bpm) ? { bpm, timestamp: timestampMs } : null;
+  }
+
+  markNextSampleHighlight(): void {
+    this.highlightPending = true;
+  }
+
   updateImu(imu: ImuSample | null): void {
     this.imu = imu;
   }
@@ -353,6 +366,9 @@ export class SensorFusionEngine {
     this.advanceClock(nowMs);
 
     const rpm = this.readFreshObdNumber(obd, 'rpm', [{ pid: '010C', maxAgeMs: OBD_FRESH_MS }], nowMs);
+    const age = this.heartRate ? nowMs - this.heartRate.timestamp : Infinity;
+    const highlight = this.highlightPending;
+    this.highlightPending = false;
     const extraPids = obd && this.rawObd ? collectExtraPids(this.rawObd) : undefined;
     return {
       rideId: this.rideId,
@@ -401,6 +417,8 @@ export class SensorFusionEngine {
       lateralG: Math.tan((leanAngleDeg * Math.PI) / 180),
       leanAngleDeg,
       distanceKm: this.distanceKm,
+      heartRateBpm: this.heartRate && age >= 0 && age <= HEART_RATE_FRESH_MS ? this.heartRate.bpm : null,
+      ...(highlight ? { isHighlight: true } : {}),
       ...(extraPids ? { extraPids } : {}),
     };
   }

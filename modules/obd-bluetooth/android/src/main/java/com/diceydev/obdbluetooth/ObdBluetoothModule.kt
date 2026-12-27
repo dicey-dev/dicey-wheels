@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.concurrent.Executors
@@ -32,6 +33,15 @@ class ObdBluetoothModule : Module() {
   private val io = Executors.newSingleThreadExecutor()
   private val active = AtomicReference<AdapterLink?>()
   @Volatile private var scan: Discovery? = null
+
+  private val watch = WatchHeartRateClient(
+    onFound = { sendEvent("onWatchFound", it) },
+    onState = { state, message -> sendEvent("onWatchState", mapOf("state" to state, "message" to message)) },
+    onHeartRate = { bpm ->
+      sendEvent("onHeartRate", mapOf("bpm" to bpm, "timestamp" to System.currentTimeMillis().toDouble()))
+    },
+    onBattery = { sendEvent("onWatchBattery", mapOf("pct" to it)) }
+  )
 
   private var receiverContext: Context? = null
   private val bluetoothReceiver = object : BroadcastReceiver() {
@@ -57,7 +67,8 @@ class ObdBluetoothModule : Module() {
     Name("ObdBluetooth")
     Events(
       "onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick", "onObdPollTick",
-      "onBluetoothStateChanged", "onBluetoothDeviceOnline", "onOverlayClosed"
+      "onBluetoothStateChanged", "onBluetoothDeviceOnline", "onOverlayClosed",
+      "onWatchFound", "onWatchState", "onHeartRate", "onWatchBattery", "onWatchRideAction"
     )
 
     OnCreate {
@@ -106,6 +117,7 @@ class ObdBluetoothModule : Module() {
     }
 
     AsyncFunction("startRideService") { title: String, subtitle: String ->
+      RideRecordingService.onWatchActionCallback = { sendEvent("onWatchRideAction", mapOf("action" to it)) }
       RideRecordingService.onLocationCallback = { sample ->
         sendEvent("onBackgroundLocation", sample)
       }
@@ -125,13 +137,29 @@ class ObdBluetoothModule : Module() {
       } else {
         context.startService(intent)
       }
+      Unit
+    }
+
+    AsyncFunction("updateRideNotification") { title: String, subtitle: String, paused: Boolean, watchMirror: Boolean ->
+      if (RideRecordingService.onTickCallback != null) {
+        context.startService(Intent(context, RideRecordingService::class.java).apply {
+          action = RideRecordingService.ACTION_UPDATE
+          putExtra(RideRecordingService.EXTRA_TITLE, title)
+          putExtra(RideRecordingService.EXTRA_SUBTITLE, subtitle)
+          putExtra(RideRecordingService.EXTRA_PAUSED, paused)
+          putExtra(RideRecordingService.EXTRA_WATCH_MIRROR, watchMirror)
+        })
+      }
+      Unit
     }
 
     AsyncFunction("stopRideService") {
+      RideRecordingService.onWatchActionCallback = null
       RideRecordingService.onLocationCallback = null
       RideRecordingService.onTickCallback = null
       RideRecordingService.onObdPollCallback = null
       runCatching { context.stopService(Intent(context, RideRecordingService::class.java)) }
+      Unit
     }
 
     AsyncFunction("getPermissionStatus") {
@@ -153,6 +181,29 @@ class ObdBluetoothModule : Module() {
         emptyList()
       }
     }
+
+    AsyncFunction("startWatchScan") { durationMs: Int, promise: Promise ->
+      require(durationMs > 0) { "Scan duration must be positive" }
+      check(canScan() && canConnect()) { "Bluetooth permission missing" }
+      val radio = checkNotNull(adapter) { "Bluetooth unavailable" }
+      check(radio.isEnabled) { "Bluetooth disabled" }
+      watch.startScan(radio, durationMs) { error ->
+        if (error == null) promise.resolve() else promise.reject("ERR_WATCH_SCAN", error, null)
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopWatchScan") { watch.stopScan() }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("connectWatch") { address: String, promise: Promise ->
+      check(canConnect()) { "Bluetooth connect permission missing" }
+      val radio = checkNotNull(adapter) { "Bluetooth unavailable" }
+      check(radio.isEnabled) { "Bluetooth disabled" }
+      watch.connect(context, radio.getRemoteDevice(address)) { error ->
+        if (error == null) promise.resolve() else promise.reject("ERR_WATCH_CONNECT", error, null)
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("disconnectWatch") { watch.disconnect() }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("startScan") { durationMs: Int ->
       require(durationMs > 0) { "Scan duration must be positive" }
@@ -216,6 +267,7 @@ class ObdBluetoothModule : Module() {
     }
 
     OnDestroy {
+      main.post { watch.disconnect() }
       TelemetryOverlayService.onPulseCallback = null
       TelemetryOverlayService.onClosedCallback = null
       receiverContext?.let { ctx ->
@@ -223,6 +275,7 @@ class ObdBluetoothModule : Module() {
         runCatching { ctx.stopService(Intent(ctx, TelemetryOverlayService::class.java)) }
       }
       receiverContext = null
+      RideRecordingService.onWatchActionCallback = null
       RideRecordingService.onLocationCallback = null
       RideRecordingService.onTickCallback = null
       RideRecordingService.onObdPollCallback = null

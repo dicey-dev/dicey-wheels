@@ -37,6 +37,7 @@ export interface StartRideOptions {
   autoPauseEnabled?: boolean;
   autoPauseSpeedKmh?: number;
   autoPauseDelaySec?: number;
+  riderWeightKg?: number;
   isDemo?: boolean;
   rideId?: string;
   nowMs?: number;
@@ -82,6 +83,7 @@ export class RideRecorder {
     speedKmh: DEFAULT_APP_SETTINGS.autoPauseSpeedKmh,
     delaySec: DEFAULT_APP_SETTINGS.autoPauseDelaySec,
   };
+  private riderWeightKg = DEFAULT_APP_SETTINGS.riderWeightKg;
   private starting = false;
   private stopping: Promise<RideDetail | null> | null = null;
   private ride: RideSummary | null = null;
@@ -128,6 +130,7 @@ export class RideRecorder {
       await this.store.createRide(ride);
 
       this.ride = ride;
+      this.riderWeightKg = options.riderWeightKg ?? DEFAULT_APP_SETTINGS.riderWeightKg;
       this.engine = new SensorFusionEngine(bike, ride.id, options.calibration);
       this.pauseReason = null;
       this.hasMovedOnce = false;
@@ -192,18 +195,26 @@ export class RideRecorder {
     this.state = 'recording';
   }
 
+  /** Coalesce taps within a tick. Count only samples actually recorded. */
+  markHighlight(): void {
+    if (this.state !== 'idle' && !this.stopping) this.engine?.markNextSampleHighlight();
+  }
+
   /** Fuses and stores one sample. Returns null (and records nothing) unless recording. */
   recordTick(
     obd: ObdSnapshot | null,
     gps: GpsSample | null,
     imu: ImuSample | null,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    heartRateBpm?: number | null,
+    heartRateTimestampMs = nowMs
   ): TelemetrySample | null {
     if (this.state === 'idle' || this.pauseReason === 'manual' || this.stopping || !this.engine) return null;
 
     this.engine.updateObd(obd);
     this.engine.updateGps(gps);
     this.engine.updateImu(imu);
+    if (heartRateBpm !== undefined) this.engine.updateHeartRate(heartRateBpm, heartRateTimestampMs);
     const { enabled, speedKmh, delaySec } = this.autoPause;
     const resumeSpeed = Math.max(5, speedKmh + 2);
     if (this.pauseReason === 'auto') {
@@ -266,7 +277,7 @@ export class RideRecorder {
     if (this.statsCache?.sampleCount !== this.samples.length) {
       this.statsCache = {
         sampleCount: this.samples.length,
-        stats: computeRideStats(this.samples),
+        stats: computeRideStats(this.samples, this.riderWeightKg),
       };
     }
     return this.statsCache.stats;
@@ -283,7 +294,7 @@ export class RideRecorder {
     await this.flush();
 
     const samples = this.samples;
-    const stats = computeRideStats(samples);
+    const stats = computeRideStats(samples, this.riderWeightKg);
     const routePreview = buildRoutePreview(samples);
     const title = titleOverride?.trim() || ride.title;
     await this.store.finalizeRide(ride.id, nowMs, stats, routePreview, title);

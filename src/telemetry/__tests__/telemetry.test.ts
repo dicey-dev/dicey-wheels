@@ -7,6 +7,7 @@ import type {
   TelemetrySample,
 } from '@/types';
 import { DEFAULT_CALIBRATION_OFFSETS as BASE, GRAVITY_MS2, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
+import { decodeHeartRate, formatWatchNotification, simulatedWatchBpm } from '../watchMetrics';
 import { generateSampleNandiHillsRide } from '@/storage/sampleRideSeeder';
 import {
   AccelEstimator,
@@ -359,6 +360,114 @@ describe('detectBestSprints', () => {
         { speedKmh: 70, timestamp: T0 + 20_000 },
       ]).bestZeroToSixtySec
     ).toBeNull();
+  });
+});
+
+describe('watch telemetry', () => {
+  it.each([
+    [[0, 26], 26],
+    [[0x1e, 210, 1, 0, 0x80, 0x03], 210],
+    [[0x01, 240, 0], 240],
+    [[0x19, 124, 0, 0xff, 0xff], 124],
+    [[1, 120, 1], null],
+    [[0, 25], null],
+    [[0, 241], null],
+    [[0], null],
+    [[1, 110], null],
+    [[], null],
+  ] as const)('decodes 0x2A37 packet %j', (bytes, expected) => {
+    expect(decodeHeartRate(Uint8Array.from(bytes))).toBe(expected);
+  });
+
+  it('expires readings by measurement time, clears on disconnect and resets for a new ride', () => {
+    const engine = new SensorFusionEngine(BIKE);
+    engine.updateHeartRate(136, T0);
+    engine.markNextSampleHighlight();
+    expect(engine.tick(T0 + 1000)).toMatchObject({ heartRateBpm: 136, isHighlight: true });
+    const boundary = engine.tick(T0 + 10_000);
+    expect(boundary.heartRateBpm).toBe(136);
+    expect(boundary.isHighlight).toBeFalsy();
+    expect(engine.tick(T0 + 10_001).heartRateBpm).toBeNull();
+    engine.updateHeartRate(145, T0 + 11_000);
+    engine.updateHeartRate(null);
+    expect(engine.tick(T0 + 11_000).heartRateBpm).toBeNull();
+    engine.updateHeartRate(250, T0 + 12_000);
+    expect(engine.tick(T0 + 12_000).heartRateBpm).toBeNull();
+    engine.updateHeartRate(142, T0 + 13_000);
+    engine.markNextSampleHighlight();
+    engine.start('new', T0 + 13_000);
+    const first = engine.tick(T0 + 14_000);
+    expect(first.heartRateBpm).toBeNull();
+    expect(first.isHighlight).toBeFalsy();
+  });
+
+  it('uses only valid HR samples, counts marked samples and estimates calories over active time', () => {
+    const samples = [
+      sample({ heartRateBpm: 100, isHighlight: true }),
+      sample({ elapsedMs: 60_000, heartRateBpm: null }),
+      sample({ elapsedMs: 120_000, heartRateBpm: 241 }),
+      sample({ elapsedMs: 180_000, heartRateBpm: Number.NaN }),
+      sample({ elapsedMs: 600_000, timestamp: T0 + 900_000, heartRateBpm: 140, isHighlight: true }),
+    ];
+    const stats = computeRideStats(samples);
+    expect(stats).toMatchObject({
+      avgHeartRateBpm: 120, maxHeartRateBpm: 140, highlightCount: 2,
+      hasObdData: false, caloriesKcal: 82,
+    });
+    expect(computeRideStats(samples, 75)).toEqual(stats);
+    expect(computeRideStats(samples, 95).caloriesKcal).toBeGreaterThan(stats.caloriesKcal!);
+    expect(computeRideStats(samples, NaN).caloriesKcal).toEqual(stats.caloriesKcal);
+    expect(computeRideStats([samples[0], sample({ elapsedMs: 300_000, heartRateBpm: 140 })])
+      .caloriesKcal).toBe(Math.round(stats.caloriesKcal! / 2));
+  });
+
+  it('keeps HR and calories unavailable on empty and GPS-only rides', () => {
+    for (const samples of [[], [sample(), sample({ elapsedMs: 60_000, speedKmh: 50 })]]) {
+      expect(computeRideStats(samples)).toMatchObject({
+        avgHeartRateBpm: null, maxHeartRateBpm: null, caloriesKcal: null, highlightCount: 0,
+      });
+    }
+  });
+
+  it('formats live telemetry, hiding absent fields and switching units for the wrist', () => {
+    const live = sample({ speedKmh: 84, gear: 4, rpm: 6120, coolantTempC: 88, heartRateBpm: 124 });
+    const stats = { distanceKm: 14.2, durationMs: 754_000 };
+    expect(formatWatchNotification(live, stats, null)).toEqual({
+      title: '84 km/h · G4 · 6,120 RPM', subtitle: '14.2 km · 12:34 · 88°C · ♥ 124 bpm',
+    });
+    expect(formatWatchNotification(live, stats, null, 'imperial')).toEqual({
+      title: '52 mph · G4 · 6,120 RPM', subtitle: '8.8 mi · 12:34 · 190°F · ♥ 124 bpm',
+    });
+    expect(formatWatchNotification(sample(), stats, null)).toEqual({
+      title: '0 km/h', subtitle: '14.2 km · 12:34',
+    });
+    expect(formatWatchNotification(sample({ gear: 0 }), stats, null).title).toBe('0 km/h · N');
+    expect(formatWatchNotification(live, stats, 'auto')).toEqual({
+      title: 'AUTO-PAUSED · 14.2 km', subtitle: '12:34 · 88°C · ♥ 124 bpm',
+    });
+    expect(formatWatchNotification(sample(), { ...stats, durationMs: 3601000 }, 'manual')).toEqual({
+      title: 'PAUSED · 14.2 km', subtitle: '1:00:01',
+    });
+  });
+
+  it('bounds and smooths the simulated watch response to speed, RPM and cornering', () => {
+    const idle = simulatedWatchBpm(0, null, 0, 0, null);
+    expect(idle).toBe(92);
+    const cruise = simulatedWatchBpm(70, 4500, 0, 0, null);
+    expect(cruise).toBeGreaterThan(idle);
+    const turn = simulatedWatchBpm(70, 4500, -30, 0, null);
+    expect(turn).toBeGreaterThan(cruise);
+    expect(simulatedWatchBpm(70, 4500, 30, 0, cruise)).toBeLessThan(turn);
+    expect(simulatedWatchBpm(180, 10000, 45, 0, null)).toBe(154);
+  });
+
+  it('seeds two route highlights, realistic watch data and calories', () => {
+    const { samples, stats } = generateSampleNandiHillsRide();
+    expect(samples.filter(point => point.isHighlight)).toHaveLength(2);
+    expect(samples.every(point => point.heartRateBpm! >= 104 && point.heartRateBpm! <= 152)).toBe(true);
+    expect(stats.maxHeartRateBpm).toBeGreaterThan(140);
+    expect(stats.highlightCount).toBe(2);
+    expect(stats.caloriesKcal).toBeGreaterThan(0);
   });
 });
 
@@ -738,6 +847,31 @@ describe('RideRecorder', () => {
       null,
       T0 + sec * 1000
     );
+
+  it('persists one highlight per tick, HR freshness and rider weight through pause and save', async () => {
+    const store = new MemoryStore();
+    const recorder = new RideRecorder(store);
+    recorder.markHighlight();
+    await recorder.startRide({ nowMs: T0, riderWeightKg: 100 });
+    expect(recorder.recordTick(null, null, null, T0, 120)?.isHighlight).toBeFalsy();
+    recorder.markHighlight();
+    recorder.markHighlight();
+    expect(tick(recorder, 1)).toMatchObject({ isHighlight: true, heartRateBpm: 120 });
+    expect(recorder.getLiveStats().highlightCount).toBe(1);
+    await recorder.pauseRide(T0 + 2000);
+    recorder.markHighlight();
+    expect(tick(recorder, 10)).toBeNull();
+    recorder.resumeRide(T0 + 62_000);
+    expect(tick(recorder, 63)).toMatchObject({ isHighlight: true, heartRateBpm: null });
+    expect(recorder.recordTick(null, null, null, T0 + 660_000, 140)?.isHighlight).toBeFalsy();
+    const live = recorder.getLiveStats();
+    expect(live).toMatchObject({ avgHeartRateBpm: (120 + 120 + 140) / 3, maxHeartRateBpm: 140, highlightCount: 2 });
+    const ride = await recorder.stopRide(undefined, T0 + 660_000);
+    expect(store.saved).toEqual(ride?.samples);
+    expect(ride?.stats).toEqual(live);
+    expect(store.finalized[0].stats).toEqual(computeRideStats(store.saved, 100));
+    expect(live.caloriesKcal).toBeGreaterThan(computeRideStats(store.saved).caloriesKcal!);
+  });
 
   it('persists calibrated inter-tick peaks and resets the window', async () => {
     const store = new MemoryStore();

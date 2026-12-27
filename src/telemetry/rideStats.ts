@@ -1,6 +1,7 @@
 import type { PeakEvent, RideStats, TelemetrySample } from '@/types';
 import { GRAVITY_MS2 } from '@/config/bikeProfile';
 import { computeElevationGainLoss, detectBestSprints, haversineDistanceKm } from './kinematics';
+import { estimateRideCalories, isHeartRate } from './watchMetrics';
 
 export const MOVING_SPEED_KMH = 2.5;
 
@@ -70,6 +71,10 @@ export function createEmptyRideStats(): RideStats {
     sampleCount: 0,
     hasObdData: false,
     discoveredPidCount: 0,
+    avgHeartRateBpm: null,
+    maxHeartRateBpm: null,
+    caloriesKcal: null,
+    highlightCount: 0,
   };
 }
 
@@ -138,10 +143,12 @@ function computeDistanceKm(samples: TelemetrySample[]): number {
   return gpsKm > 0 ? gpsKm : speedKm;
 }
 
-export function computeRideStats(samples: TelemetrySample[]): RideStats {
+export function computeRideStats(samples: TelemetrySample[], riderWeightKg = 75): RideStats {
   const stats = createEmptyRideStats();
   if (samples.length === 0) return stats;
 
+  const heartRate = new Aggregate();
+  let highlights = 0;
   const rpm = new Aggregate();
   const throttle = new Aggregate();
   const load = new Aggregate();
@@ -176,6 +183,8 @@ export function computeRideStats(samples: TelemetrySample[]): RideStats {
     stats.maxLeanLeftDeg = Math.max(stats.maxLeanLeftDeg, -sample.leanAngleDeg);
     stats.maxLeanRightDeg = Math.max(stats.maxLeanRightDeg, sample.leanAngleDeg);
 
+    if (isHeartRate(sample.heartRateBpm)) heartRate.add(sample.heartRateBpm);
+    if (sample.isHighlight === true) highlights++;
     rpm.add(sample.rpm);
     throttle.add(sample.throttlePct);
     load.add(sample.engineLoadPct);
@@ -200,6 +209,12 @@ export function computeRideStats(samples: TelemetrySample[]): RideStats {
     stats.movingTimeMs > 0 ? stats.distanceKm / (stats.movingTimeMs / 3_600_000) : 0;
   stats.maxAccelG = stats.maxAccelMs2 / GRAVITY_MS2;
   stats.maxDecelG = stats.maxDecelMs2 / GRAVITY_MS2;
+  stats.highlightCount = highlights;
+  stats.avgHeartRateBpm = heartRate.mean;
+  stats.maxHeartRateBpm = heartRate.max;
+  if (stats.avgHeartRateBpm !== null) {
+    stats.caloriesKcal = estimateRideCalories(stats.avgHeartRateBpm, stats.durationMs, riderWeightKg);
+  }
   stats.maxRpm = rpm.max;
   stats.avgRpm = rpm.mean;
   stats.maxThrottlePct = throttle.max;

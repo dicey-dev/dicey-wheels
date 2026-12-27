@@ -264,6 +264,7 @@ function buildSamples(): TelemetrySample[] {
 
   let gear = 0;
   let distanceKm = 0;
+  let heartRate = 104;
   let heat = 0;
   let oilHeat = 0;
   let fuelUsedL = 0;
@@ -322,6 +323,8 @@ function buildSamples(): TelemetrySample[] {
     }
     previousFix = point;
 
+    const effort = speedKmh * 0.29 + 31 * Math.abs(lateralG) + 16 * progress + 4 * demand;
+    heartRate += (104 + effort + 2 * Math.sin(sec / 9) - heartRate) / 6;
     samples.push({
       rideId: SAMPLE_RIDE_ID,
       timestamp: SAMPLE_STARTED_AT + sec * 1000,
@@ -357,6 +360,8 @@ function buildSamples(): TelemetrySample[] {
       lateralG: round(lateralG, 3),
       leanAngleDeg: round((Math.atan(lateralG) * 180) / Math.PI, 1),
       distanceKm: round(distanceKm, 4),
+      heartRateBpm: Math.round(clamp(heartRate, 104, 152)),
+      ...((sec === Math.floor(count * 0.32) || sec === Math.floor(count * 0.86)) ? { isHighlight: true } : {}),
       extraPids: {
         STFT: round(2.4 * noise(), 1),
         LTFT: round(1.6 + 0.3 * noise(), 1),
