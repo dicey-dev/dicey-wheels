@@ -11,7 +11,7 @@ const FORMAT_INFO: Record<RideExportFormat, { mimeType: string; uti: string }> =
 
 const TELEMETRY_NAMESPACE = 'urn:dicey-wheels:telemetry:1';
 
-type ScalarField = Exclude<keyof TelemetrySample, 'id' | 'rideId' | 'extraPids'>;
+type ScalarField = Exclude<keyof TelemetrySample, 'id' | 'rideId' | 'extraPids' | 'rrIntervalsMs'>;
 
 const CSV_COLUMNS: readonly ScalarField[] = [
   'timestamp',

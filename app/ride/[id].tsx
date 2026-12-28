@@ -29,7 +29,7 @@ import type { HeatmapMetric, MapStyleId, PeakEvent, RideDetail, UnitSystem } fro
 
 const mapMetrics = [
   ['speed', 'Speed'], ['rpm', 'RPM'], ['accel', 'Accel / Brake'],
-  ['throttle', 'Throttle'], ['lean', 'Lean'], ['coolant', 'Coolant'],
+  ['throttle', 'Throttle'], ['coolant', 'Coolant'], ['hr', 'Heart Rate'], ['hrv', 'HRV (RR)'],
 ] as const;
 const chartMetrics = [
   ['speed', 'Speed'], ['rpm', 'RPM'], ['accel', 'Accel'],

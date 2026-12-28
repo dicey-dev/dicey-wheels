@@ -17,43 +17,43 @@ export interface MetricLegend {
   stops: Array<{ color: string; label: string }>;
 }
 
+/** Muted slate used on route segments where the selected sensor had no valid reading. */
+export const MISSING_DATA_COLOR = '#475569';
+
+const OBSIDIAN_ICE_RAMP: ColorStop[] = [
+  { t: 0.0, rgb: [14, 165, 233] },  // #0EA5E9
+  { t: 0.35, rgb: [56, 189, 248] }, // #38BDF8
+  { t: 0.7, rgb: [129, 140, 248] }, // #818CF8
+  { t: 1.0, rgb: [232, 121, 249] }, // #E879F9
+];
+
 const METRIC_STOPS: Record<HeatmapMetric, ColorStop[]> = {
-  speed: [
-    { t: 0.0, rgb: [34, 197, 94] },   // emerald
-    { t: 0.4, rgb: [245, 166, 35] },  // gold
-    { t: 0.72, rgb: [232, 122, 36] }, // triumph copper
-    { t: 1.0, rgb: [239, 68, 68] },   // redline
-  ],
-  rpm: [
-    { t: 0.0, rgb: [56, 189, 248] },  // cyan
-    { t: 0.45, rgb: [34, 197, 94] },  // emerald
-    { t: 0.78, rgb: [245, 158, 11] }, // amber
-    { t: 1.0, rgb: [239, 68, 68] },   // redline
-  ],
+  speed: OBSIDIAN_ICE_RAMP,
+  rpm: OBSIDIAN_ICE_RAMP,
   accel: [
-    { t: 0.0, rgb: [239, 68, 68] },   // hard braking
-    { t: 0.32, rgb: [245, 158, 11] }, // moderate braking
-    { t: 0.5, rgb: [100, 116, 139] }, // cruise / neutral
-    { t: 0.7, rgb: [56, 189, 248] },  // acceleration
-    { t: 1.0, rgb: [34, 197, 94] },   // hard acceleration
+    { t: 0.0, rgb: [244, 63, 94] },   // #F43F5E hard braking
+    { t: 0.32, rgb: [250, 204, 21] }, // #FACC15 light braking
+    { t: 0.5, rgb: [100, 116, 139] }, // neutral coast
+    { t: 0.72, rgb: [56, 189, 248] }, // #38BDF8 accel
+    { t: 1.0, rgb: [34, 197, 94] },   // #22C55E hard accel
   ],
-  throttle: [
-    { t: 0.0, rgb: [71, 85, 105] },   // closed
-    { t: 0.35, rgb: [56, 189, 248] }, // part throttle
-    { t: 0.7, rgb: [245, 158, 11] },  // spirited
-    { t: 1.0, rgb: [239, 68, 68] },   // WOT
-  ],
-  lean: [
-    { t: 0.0, rgb: [100, 116, 139] }, // upright
-    { t: 0.35, rgb: [56, 189, 248] }, // 15 deg
-    { t: 0.7, rgb: [245, 158, 11] },  // 30 deg
-    { t: 1.0, rgb: [232, 122, 36] },  // 42+ deg
-  ],
+  throttle: OBSIDIAN_ICE_RAMP,
   coolant: [
     { t: 0.0, rgb: [56, 189, 248] },  // warming up
-    { t: 0.45, rgb: [34, 197, 94] },  // optimal 80-95C
-    { t: 0.78, rgb: [245, 158, 11] }, // warm 100C
-    { t: 1.0, rgb: [239, 68, 68] },   // hot 108C+
+    { t: 0.45, rgb: [34, 197, 94] },  // optimal 80-96C
+    { t: 0.78, rgb: [250, 204, 21] }, // warm 100C
+    { t: 1.0, rgb: [244, 63, 94] },   // hot 108C+
+  ],
+  hr: [
+    { t: 0.0, rgb: [125, 211, 252] }, // Z1 calm
+    { t: 0.35, rgb: [253, 164, 175] }, // Z2-Z3
+    { t: 0.7, rgb: [251, 113, 133] }, // #FB7185 Z4
+    { t: 1.0, rgb: [232, 121, 249] }, // #E879F9 peak HR
+  ],
+  hrv: [
+    { t: 0.0, rgb: [244, 63, 94] },   // short RR (high load/stress)
+    { t: 0.45, rgb: [129, 140, 248] }, // mid RR
+    { t: 1.0, rgb: [56, 189, 248] },  // long RR (relaxed)
   ],
 };
 
@@ -92,20 +92,43 @@ export function interpolateStops(stops: ColorStop[], tRaw: number): string {
   return rgbToHex(...last.rgb);
 }
 
-export function getMetricValue(sample: TelemetrySample, metric: HeatmapMetric): number {
+/** Returns direct measured value for the metric, or null when unmeasured (never fabricates fallbacks). */
+export function getMetricValue(
+  sample: TelemetrySample,
+  metric: HeatmapMetric
+): number | null {
   switch (metric) {
-    case 'speed':
-      return sample.speedKmh ?? 0;
+    case 'speed': {
+      const v = sample.obdSpeedKmh ?? (sample.rpm !== null ? sample.speedKmh : null);
+      return v !== null && Number.isFinite(v) ? v : null;
+    }
     case 'rpm':
-      return sample.rpm ?? 0;
+      return sample.rpm !== null && Number.isFinite(sample.rpm) ? sample.rpm : null;
     case 'accel':
-      return sample.accelMs2 ?? 0;
+      if (sample.obdSpeedKmh === null && sample.rpm === null) return null;
+      return Number.isFinite(sample.accelMs2) ? sample.accelMs2 : null;
     case 'throttle':
-      return sample.throttlePct ?? 0;
-    case 'lean':
-      return Math.abs(sample.leanAngleDeg ?? 0);
+      return sample.throttlePct !== null && Number.isFinite(sample.throttlePct)
+        ? sample.throttlePct
+        : null;
     case 'coolant':
-      return sample.coolantTempC ?? 85;
+      return sample.coolantTempC !== null && Number.isFinite(sample.coolantTempC)
+        ? sample.coolantTempC
+        : null;
+    case 'hr':
+      return sample.heartRateBpm !== null &&
+        sample.heartRateBpm !== undefined &&
+        Number.isFinite(sample.heartRateBpm)
+        ? sample.heartRateBpm
+        : null;
+    case 'hrv': {
+      const rr =
+        sample.hrvRrMs ??
+        (sample.rrIntervalsMs && sample.rrIntervalsMs.length > 0
+          ? sample.rrIntervalsMs[sample.rrIntervalsMs.length - 1]
+          : null);
+      return rr !== null && Number.isFinite(rr) ? rr : null;
+    }
   }
 }
 
@@ -116,18 +139,20 @@ export function normalizeMetricValue(value: number, metric: HeatmapMetric): numb
     case 'rpm':
       return clamp01((value - 1400) / (9200 - 1400));
     case 'accel':
-      // Map [-6, +6] m/s^2 -> [0, 1] with 0 at 0.5
       return clamp01((value + 6) / 12);
     case 'throttle':
       return clamp01(value / 100);
-    case 'lean':
-      return clamp01(Math.abs(value) / 45);
     case 'coolant':
       return clamp01((value - 55) / (110 - 55));
+    case 'hr':
+      return clamp01((value - 75) / (175 - 75));
+    case 'hrv':
+      return clamp01((value - 350) / (950 - 350));
   }
 }
 
-export function getMetricColor(value: number, metric: HeatmapMetric): string {
+export function getMetricColor(value: number | null, metric: HeatmapMetric): string {
+  if (value === null || !Number.isFinite(value)) return MISSING_DATA_COLOR;
   return interpolateStops(METRIC_STOPS[metric], normalizeMetricValue(value, metric));
 }
 
@@ -136,13 +161,13 @@ export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem): Metri
     case 'speed': {
       const s = speedUnitLabel(units);
       return {
-        label: 'Speed',
+        label: 'Bike Speed',
         unit: s,
         stops: [
-          { color: '#22C55E', label: `${Math.round(convertSpeed(20, units))}` },
-          { color: '#F5A623', label: `${Math.round(convertSpeed(60, units))}` },
-          { color: '#E87A24', label: `${Math.round(convertSpeed(95, units))}` },
-          { color: '#EF4444', label: `${Math.round(convertSpeed(130, units))}+ ${s}` },
+          { color: '#0EA5E9', label: `${Math.round(convertSpeed(20, units))}` },
+          { color: '#38BDF8', label: `${Math.round(convertSpeed(60, units))}` },
+          { color: '#818CF8', label: `${Math.round(convertSpeed(95, units))}` },
+          { color: '#E879F9', label: `${Math.round(convertSpeed(130, units))}+ ${s}` },
         ],
       };
     }
@@ -151,10 +176,10 @@ export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem): Metri
         label: 'Engine RPM',
         unit: 'rpm',
         stops: [
-          { color: '#38BDF8', label: '2k' },
-          { color: '#22C55E', label: '5k' },
-          { color: '#F59E0B', label: '7.5k' },
-          { color: '#EF4444', label: '9.5k' },
+          { color: '#0EA5E9', label: '2k' },
+          { color: '#38BDF8', label: '5k' },
+          { color: '#818CF8', label: '7.5k' },
+          { color: '#E879F9', label: '9.5k' },
         ],
       };
     case 'accel':
@@ -162,7 +187,7 @@ export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem): Metri
         label: 'Accel / Brake',
         unit: 'm/s²',
         stops: [
-          { color: '#EF4444', label: '-6 Brake' },
+          { color: '#F43F5E', label: '-6 Brake' },
           { color: '#64748B', label: '0' },
           { color: '#22C55E', label: '+6 Accel' },
         ],
@@ -172,21 +197,10 @@ export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem): Metri
         label: 'Throttle',
         unit: '%',
         stops: [
-          { color: '#475569', label: '0%' },
+          { color: '#0EA5E9', label: '0%' },
           { color: '#38BDF8', label: '35%' },
-          { color: '#F59E0B', label: '70%' },
-          { color: '#EF4444', label: '100%' },
-        ],
-      };
-    case 'lean':
-      return {
-        label: 'Lean Angle',
-        unit: '°',
-        stops: [
-          { color: '#64748B', label: '0°' },
-          { color: '#38BDF8', label: '15°' },
-          { color: '#F59E0B', label: '30°' },
-          { color: '#E87A24', label: '45°' },
+          { color: '#818CF8', label: '70%' },
+          { color: '#E879F9', label: '100%' },
         ],
       };
     case 'coolant': {
@@ -197,11 +211,32 @@ export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem): Metri
         stops: [
           { color: '#38BDF8', label: `${Math.round(convertTemp(60, units))}${t}` },
           { color: '#22C55E', label: `${Math.round(convertTemp(85, units))}${t}` },
-          { color: '#F59E0B', label: `${Math.round(convertTemp(100, units))}${t}` },
-          { color: '#EF4444', label: `${Math.round(convertTemp(110, units))}${t}` },
+          { color: '#FACC15', label: `${Math.round(convertTemp(100, units))}${t}` },
+          { color: '#F43F5E', label: `${Math.round(convertTemp(110, units))}${t}` },
         ],
       };
     }
+    case 'hr':
+      return {
+        label: 'Heart Rate',
+        unit: 'bpm',
+        stops: [
+          { color: '#7DD3FC', label: '80' },
+          { color: '#FDA4AF', label: '115' },
+          { color: '#FB7185', label: '145' },
+          { color: '#E879F9', label: '175 bpm' },
+        ],
+      };
+    case 'hrv':
+      return {
+        label: 'HRV (RR)',
+        unit: 'ms',
+        stops: [
+          { color: '#F43F5E', label: '350' },
+          { color: '#818CF8', label: '620' },
+          { color: '#38BDF8', label: '950 ms' },
+        ],
+      };
   }
 }
 
@@ -210,15 +245,13 @@ export interface MapPointPayload {
   lat: number;
   lng: number;
   color: string;
-  speed: number;
-  rpm: number | null;
-  gear: number | null;
-  accel: number;
+  segment: number;
+  highlight?: boolean;
 }
 
 /**
  * Filters samples with valid GPS coordinates and decimates to <= maxPoints
- * while always preserving the start, end, and selected peak indices.
+ * while preserving segment boundaries, start, end, and highlights.
  */
 export function buildMapPoints(
   samples: TelemetrySample[],
@@ -232,7 +265,8 @@ export function buildMapPoints(
       s.latitude !== null &&
       s.longitude !== null &&
       Number.isFinite(s.latitude) &&
-      Number.isFinite(s.longitude)
+      Number.isFinite(s.longitude) &&
+      !(s.latitude === 0 && s.longitude === 0)
     ) {
       valid.push({ idx: i, s });
     }
@@ -240,38 +274,33 @@ export function buildMapPoints(
   if (valid.length === 0) return [];
 
   const step = valid.length > maxPoints ? valid.length / maxPoints : 1;
-  const result: MapPointPayload[] = [];
-  let cursor = 0;
-  while (cursor < valid.length) {
-    const item = valid[Math.floor(cursor)];
-    const val = getMetricValue(item.s, metric);
-    result.push({
-      idx: item.idx,
-      lat: item.s.latitude as number,
-      lng: item.s.longitude as number,
-      color: getMetricColor(val, metric),
-      speed: Math.round(item.s.speedKmh),
-      rpm: item.s.rpm !== null ? Math.round(item.s.rpm) : null,
-      gear: item.s.gear,
-      accel: Number(item.s.accelMs2.toFixed(2)),
-    });
-    cursor += step;
+  const keepIndices = new Set<number>([0, valid.length - 1]);
+  for (let c = 0; c < valid.length; c += step) {
+    keepIndices.add(Math.floor(c));
+  }
+  for (let i = 0; i < valid.length; i++) {
+    if (valid[i].s.isHighlight) keepIndices.add(i);
+    if (
+      i > 0 &&
+      (valid[i].s.segmentIndex ?? 0) !== (valid[i - 1].s.segmentIndex ?? 0)
+    ) {
+      keepIndices.add(i - 1);
+      keepIndices.add(i);
+    }
   }
 
-  const lastValid = valid[valid.length - 1];
-  if (result[result.length - 1]?.idx !== lastValid.idx) {
-    const val = getMetricValue(lastValid.s, metric);
-    result.push({
-      idx: lastValid.idx,
-      lat: lastValid.s.latitude as number,
-      lng: lastValid.s.longitude as number,
-      color: getMetricColor(val, metric),
-      speed: Math.round(lastValid.s.speedKmh),
-      rpm: lastValid.s.rpm !== null ? Math.round(lastValid.s.rpm) : null,
-      gear: lastValid.s.gear,
-      accel: Number(lastValid.s.accelMs2.toFixed(2)),
+  return [...keepIndices]
+    .sort((a, b) => a - b)
+    .map((vi) => {
+      const item = valid[vi];
+      const val = getMetricValue(item.s, metric);
+      return {
+        idx: item.idx,
+        lat: item.s.latitude as number,
+        lng: item.s.longitude as number,
+        color: getMetricColor(val, metric),
+        segment: item.s.segmentIndex ?? 0,
+        ...(item.s.isHighlight ? { highlight: true } : {}),
+      };
     });
-  }
-
-  return result;
 }

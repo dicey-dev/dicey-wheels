@@ -59,8 +59,9 @@ const METRIC_LABELS: Record<HeatmapMetric, string> = {
   accel: 'Accel',
   rpm: 'RPM',
   throttle: 'Throttle',
-  lean: 'Lean',
   coolant: 'Coolant',
+  hr: 'Heart Rate',
+  hrv: 'HRV (RR)',
 };
 const QUICK_METRICS: HeatmapMetric[] = ['speed', 'accel', 'rpm'];
 
@@ -399,11 +400,11 @@ export default function RecordRideScreen() {
         liveHud={{
           speedKmh,
           rpm: obdSnapshot.rpm,
-          gear,
           distanceKm: stats.distanceKm,
           durationMs: stats.durationMs,
           recording: recorderState === 'recording',
           autoPaused: pauseReason === 'auto',
+          highlightCount: rideHighlightsCount,
         }}
       />
     </SafeAreaView>

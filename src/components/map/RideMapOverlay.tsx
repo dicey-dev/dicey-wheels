@@ -18,7 +18,6 @@ export interface RideMapPin {
   lat: number;
   lng: number;
   label: string;
-  sublabel?: string;
   color: string;
 }
 
@@ -35,6 +34,7 @@ export interface RideMapOverlayProps {
   topSpeedEvent?: PeakEvent | null;
   maxAccelEvent?: PeakEvent | null;
   maxDecelEvent?: PeakEvent | null;
+  maxHrEvent?: PeakEvent | null;
   showLegend?: boolean;
   showStylePicker?: boolean;
   topControlsOffset?: number;
@@ -56,25 +56,25 @@ const MAP_HTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: #0B0D10; touch-action: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #080A0F; touch-action: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   canvas { display: block; width: 100%; height: 100%; }
   .controls {
     position: absolute; right: 12px; bottom: 26px;
     display: flex; flex-direction: column; gap: 8px; z-index: 5;
   }
   .hud-btn {
-    width: 38px; height: 38px;
+    width: 40px; height: 40px;
     display: flex; align-items: center; justify-content: center;
-    background: rgba(14, 18, 24, 0.88); color: #F3F4F6;
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
+    background: rgba(17, 20, 28, 0.9); color: #F4F6FA;
+    border: 1px solid #242B3A; border-radius: 12px;
     font-size: 17px; font-weight: 700; cursor: pointer;
-    box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45);
   }
   .hud-btn.text-btn { font-size: 10px; letter-spacing: 0.5px; font-weight: 800; }
-  .hud-btn:active { background: #E87A24; color: #0B0D10; border-color: #E87A24; }
+  .hud-btn:active { background: #38BDF8; color: #07131C; border-color: #38BDF8; }
   .attr {
     position: absolute; left: 10px; bottom: 5px;
-    font-size: 9px; color: rgba(203, 213, 225, 0.72);
+    font-size: 9px; color: rgba(160, 170, 191, 0.72);
     text-shadow: 0 1px 3px rgba(0,0,0,0.85); pointer-events: none;
   }
 </style>
@@ -144,10 +144,6 @@ const MAP_HTML = `<!DOCTYPE html>
     if (style === 'terrain') {
       return 'https://mt' + s + '.google.com/vt/lyrs=p&scale=2&hl=en&x=' + x + '&y=' + y + '&z=' + z;
     }
-    if (style === 'streets') {
-      return 'https://mt' + s + '.google.com/vt/lyrs=m&scale=2&hl=en&x=' + x + '&y=' + y + '&z=' + z;
-    }
-    // High-DPI Google road tiles styled into a crisp dark navigation basemap
     return 'https://mt' + s + '.google.com/vt/lyrs=m&scale=2&hl=en&x=' + x + '&y=' + y + '&z=' + z;
   }
 
@@ -239,9 +235,9 @@ const MAP_HTML = `<!DOCTYPE html>
 
   function drawBackground() {
     const isLight = state.mapStyle === 'streets' || state.mapStyle === 'terrain';
-    ctx.fillStyle = isLight ? '#E5E7EB' : '#0B0D10';
+    ctx.fillStyle = isLight ? '#E5E7EB' : '#080A0F';
     ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = isLight ? 'rgba(148, 163, 184, 0.25)' : 'rgba(38, 47, 61, 0.42)';
+    ctx.strokeStyle = isLight ? 'rgba(148, 163, 184, 0.25)' : 'rgba(36, 43, 58, 0.45)';
     ctx.lineWidth = 1;
     const step = 44;
     for (let x = 0; x < width; x += step) {
@@ -267,7 +263,7 @@ const MAP_HTML = `<!DOCTYPE html>
 
     ctx.save();
     if (state.mapStyle === 'dark') {
-      ctx.filter = 'invert(96%) hue-rotate(180deg) brightness(86%) contrast(94%) saturate(75%)';
+      ctx.filter = 'invert(96%) hue-rotate(180deg) brightness(82%) contrast(96%) saturate(65%)';
     }
     for (let tx = startX; tx <= endX; tx++) {
       for (let ty = startY; ty <= endY; ty++) {
@@ -287,10 +283,10 @@ const MAP_HTML = `<!DOCTYPE html>
     if (!pts.length) {
       ctx.fillStyle = state.mapStyle === 'streets' || state.mapStyle === 'terrain'
         ? 'rgba(30, 41, 59, 0.8)'
-        : 'rgba(156, 163, 175, 0.85)';
+        : 'rgba(160, 170, 191, 0.85)';
       ctx.font = '600 13px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Waiting for GPS lock…', width / 2, height / 2);
+      ctx.fillText('Waiting for GPS fix…', width / 2, height / 2);
       return;
     }
 
@@ -299,17 +295,23 @@ const MAP_HTML = `<!DOCTYPE html>
     if (screenPts.length > 1) {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(11, 13, 16, 0.86)';
+      // Dark outer casing broken cleanly across pause segment boundaries
+      ctx.strokeStyle = 'rgba(8, 10, 15, 0.88)';
       ctx.lineWidth = 9.5;
       ctx.beginPath();
-      ctx.moveTo(screenPts[0].x, screenPts[0].y);
-      for (let i = 1; i < screenPts.length; i++) {
-        ctx.lineTo(screenPts[i].x, screenPts[i].y);
+      for (let i = 0; i < screenPts.length; i++) {
+        if (i === 0 || screenPts[i].segment !== screenPts[i - 1].segment) {
+          ctx.moveTo(screenPts[i].x, screenPts[i].y);
+        } else {
+          ctx.lineTo(screenPts[i].x, screenPts[i].y);
+        }
       }
       ctx.stroke();
 
+      // Colored heatmap segments (breaking cleanly across pause segments)
       ctx.lineWidth = 5;
       for (let i = 1; i < screenPts.length; i++) {
+        if (screenPts[i].segment !== screenPts[i - 1].segment) continue;
         ctx.strokeStyle = screenPts[i].color;
         ctx.beginPath();
         ctx.moveTo(screenPts[i - 1].x, screenPts[i - 1].y);
@@ -318,11 +320,24 @@ const MAP_HTML = `<!DOCTYPE html>
       }
     }
 
+    // Highlight dots along route
+    for (const sp of screenPts) {
+      if (sp.highlight) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#FACC15';
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#080A0F';
+        ctx.stroke();
+      }
+    }
+
     const startPt = screenPts[0];
     const endPt = screenPts[screenPts.length - 1];
     drawCircleBadge(startPt.x, startPt.y, '#22C55E', 'S');
     if (screenPts.length > 1 && !state.followLatest) {
-      drawCircleBadge(endPt.x, endPt.y, '#E87A24', 'F');
+      drawCircleBadge(endPt.x, endPt.y, '#38BDF8', 'F');
     }
 
     for (const pin of state.pins) {
@@ -348,11 +363,11 @@ const MAP_HTML = `<!DOCTYPE html>
     if (marker) {
       ctx.beginPath();
       ctx.arc(marker.x, marker.y, 16, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(232, 122, 36, 0.28)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
       ctx.fill();
       ctx.beginPath();
       ctx.arc(marker.x, marker.y, 8, 0, Math.PI * 2);
-      ctx.fillStyle = '#FF9442';
+      ctx.fillStyle = '#38BDF8';
       ctx.fill();
       ctx.lineWidth = 2.6;
       ctx.strokeStyle = '#FFFFFF';
@@ -366,9 +381,9 @@ const MAP_HTML = `<!DOCTYPE html>
     ctx.fillStyle = bg;
     ctx.fill();
     ctx.lineWidth = 2.2;
-    ctx.strokeStyle = '#0B0D10';
+    ctx.strokeStyle = '#080A0F';
     ctx.stroke();
-    ctx.fillStyle = '#0B0D10';
+    ctx.fillStyle = '#07131C';
     ctx.font = '800 10px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -397,14 +412,14 @@ const MAP_HTML = `<!DOCTYPE html>
     ctx.fillStyle = color;
     ctx.fill();
 
-    ctx.fillStyle = 'rgba(11, 13, 16, 0.92)';
+    ctx.fillStyle = 'rgba(8, 10, 15, 0.92)';
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
     roundRect(ctx, bx, by, boxW, boxH, 7);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#F3F4F6';
+    ctx.fillStyle = '#F4F6FA';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, x, by + boxH / 2 + 0.5);
@@ -596,6 +611,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
   topSpeedEvent = null,
   maxAccelEvent = null,
   maxDecelEvent = null,
+  maxHrEvent = null,
   showLegend = true,
   showStylePicker = true,
   topControlsOffset = 10,
@@ -628,7 +644,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
         lat: topSpeedEvent.latitude,
         lng: topSpeedEvent.longitude,
         label: `TOP ${Math.round(convertSpeed(topSpeedEvent.value, units))} ${speedUnitLabel(units)}`,
-        color: colors.accentBright,
+        color: colors.accent,
       });
     }
     if (
@@ -659,8 +675,22 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
         color: colors.red,
       });
     }
+    if (
+      maxHrEvent &&
+      maxHrEvent.latitude !== null &&
+      maxHrEvent.longitude !== null &&
+      (metric === 'hr' || metric === 'hrv')
+    ) {
+      list.push({
+        id: 'maxHr',
+        lat: maxHrEvent.latitude,
+        lng: maxHrEvent.longitude,
+        label: `♥ ${Math.round(maxHrEvent.value)} bpm`,
+        color: colors.hr,
+      });
+    }
     return list;
-  }, [topSpeedEvent, maxAccelEvent, maxDecelEvent, units]);
+  }, [topSpeedEvent, maxAccelEvent, maxDecelEvent, maxHrEvent, units, metric]);
 
   const activeMarker = useMemo(() => {
     if (activeSampleIndex === null) return null;
@@ -781,7 +811,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
       )}
 
       {styleMenuOpen && (
-        <View style={[styles.stylePopover, { top: topControlsOffset + 42 }]}>
+        <View style={[styles.stylePopover, { top: topControlsOffset + 46 }]}>
           {STYLE_OPTIONS.map((opt) => {
             const active = effectiveStyle === opt.id;
             return (
@@ -831,10 +861,10 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: spacing.sm + 2,
     top: spacing.sm + 2,
-    backgroundColor: 'rgba(11, 13, 16, 0.86)',
+    backgroundColor: colors.scrim,
     borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: colors.border,
     paddingHorizontal: spacing.sm + 2,
     paddingVertical: 6,
     gap: 3,
@@ -874,12 +904,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   mapActionBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    backgroundColor: 'rgba(14, 18, 24, 0.88)',
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.scrim,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -893,18 +923,18 @@ const styles = StyleSheet.create({
   stylePopover: {
     position: 'absolute',
     right: 12,
-    top: 52,
-    backgroundColor: 'rgba(14, 18, 24, 0.96)',
+    top: 56,
+    backgroundColor: colors.surface,
     borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
     padding: 4,
     gap: 2,
-    minWidth: 116,
+    minWidth: 120,
   },
   styleOption: {
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: radii.sm,
   },
   styleOptionActive: {
@@ -916,7 +946,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   styleOptionTextActive: {
-    color: colors.accentBright,
+    color: colors.accent,
     fontWeight: '700',
   },
 });

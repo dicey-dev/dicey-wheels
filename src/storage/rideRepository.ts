@@ -13,7 +13,10 @@ import {
 
 const SAMPLE_SEEDED_KEY = 'sample_ride_seeded';
 
-type SampleColumnField = Exclude<keyof TelemetrySample, 'id' | 'rideId' | 'extraPids'>;
+type SampleColumnField = Exclude<
+  keyof TelemetrySample,
+  'id' | 'rideId' | 'extraPids' | 'rrIntervalsMs'
+>;
 
 /** Column for every scalar TelemetrySample field; the type makes a forgotten field an error. */
 const SAMPLE_COLUMNS: Record<SampleColumnField, string> = {
@@ -44,7 +47,9 @@ const SAMPLE_COLUMNS: Record<SampleColumnField, string> = {
   lateralG: 'lateral_g',
   leanAngleDeg: 'lean_angle_deg',
   distanceKm: 'distance_km',
+  segmentIndex: 'segment_index',
   heartRateBpm: 'heart_rate_bpm',
+  hrvRrMs: 'hrv_rr_ms',
   isHighlight: 'is_highlight',
 };
 
@@ -52,12 +57,13 @@ const SAMPLE_FIELDS = Object.keys(SAMPLE_COLUMNS) as SampleColumnField[];
 const INSERT_COLUMNS = [
   'ride_id',
   ...SAMPLE_FIELDS.map((field) => SAMPLE_COLUMNS[field]),
+  'rr_intervals_json',
   'extra_pids_json',
 ];
 const ROW_PLACEHOLDER = `(${INSERT_COLUMNS.map(() => '?').join(', ')})`;
 const SELECT_SAMPLES_SQL = `SELECT id, ride_id AS rideId, ${SAMPLE_FIELDS.map(
   (field) => `${SAMPLE_COLUMNS[field]} AS ${field}`
-).join(', ')}, extra_pids_json AS extraPidsJson
+).join(', ')}, rr_intervals_json AS rrIntervalsJson, extra_pids_json AS extraPidsJson
   FROM telemetry_samples WHERE ride_id = ? ORDER BY elapsed_ms, id`;
 
 /** Keeps each statement under SQLite's historical limit of 999 bound parameters. */
@@ -80,6 +86,7 @@ interface RideRow {
 type SampleRow = Record<SampleColumnField, number | null> & {
   id: number;
   rideId: string;
+  rrIntervalsJson: string | null;
   extraPidsJson: string | null;
 };
 
@@ -99,14 +106,24 @@ function toRideSummary(row: RideRow): RideSummary {
   };
 }
 
-function toSample({ extraPidsJson, ...columns }: SampleRow): TelemetrySample {
+function toSample({
+  rrIntervalsJson,
+  extraPidsJson,
+  ...columns
+}: SampleRow): TelemetrySample {
+  const rrIntervalsMs = parseJson<number[] | null>(rrIntervalsJson, null);
   const extraPids = parseJson<Record<string, number | string> | null>(extraPidsJson, null);
   // NOT NULL constraints in the schema guarantee the non-nullable fields.
-  const { heartRateBpm, isHighlight, ...rest } = columns;
+  const { heartRateBpm, hrvRrMs, segmentIndex, isHighlight, ...rest } = columns;
   const sample = rest as unknown as TelemetrySample;
   return {
     ...sample,
+    ...(segmentIndex !== null && segmentIndex !== undefined && segmentIndex > 0
+      ? { segmentIndex }
+      : {}),
     ...(heartRateBpm !== null && heartRateBpm !== undefined ? { heartRateBpm } : {}),
+    ...(hrvRrMs !== null && hrvRrMs !== undefined ? { hrvRrMs } : {}),
+    ...(rrIntervalsMs && rrIntervalsMs.length > 0 ? { rrIntervalsMs } : {}),
     ...(isHighlight === 1 ? { isHighlight: true } : {}),
     ...(extraPids ? { extraPids } : {}),
   };
@@ -117,9 +134,13 @@ function sampleParams(sample: TelemetrySample): SqlValue[] {
     sample.rideId,
     ...SAMPLE_FIELDS.map((field): SqlValue => {
       if (field === 'isHighlight') return sample.isHighlight ? 1 : 0;
+      if (field === 'segmentIndex') return sample.segmentIndex ?? 0;
       const val = sample[field];
       return val === undefined ? null : (val as SqlValue);
     }),
+    sample.rrIntervalsMs && sample.rrIntervalsMs.length > 0
+      ? JSON.stringify(sample.rrIntervalsMs)
+      : null,
     sample.extraPids ? JSON.stringify(sample.extraPids) : null,
   ];
 }

@@ -108,6 +108,7 @@ export interface AppContextValue {
   startRide: (title?: string) => Promise<string>;
   pauseRide: () => void;
   resumeRide: () => void;
+  stayPaused: () => void;
   stopRide: (titleOverride?: string) => Promise<RideDetail | null>;
   discardActiveRide: () => Promise<void>;
 
@@ -115,6 +116,8 @@ export interface AppContextValue {
   watchState: WatchConnectionState;
   watchDevice: WatchDeviceInfo | null;
   heartRateBpm: number | null;
+  hrvRrMs: number | null;
+  hasRrData: boolean;
   watchBatteryPct: number | null;
   heartRateZone: HeartRateZone | null;
   discoveredWatches: WatchDeviceInfo[];
@@ -574,18 +577,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     void ObdBluetooth.updateOverlayData({
       speedText: String(Math.round(convertSpeed(speed, unitSystem))),
       speedUnit: speedUnitLabel(unitSystem),
-      gearText: formatGear(estimateGear(rpm, speed, bikeProfile)),
-      rpm: rpm ?? 0,
+      rpm: rpm,
+      rpmText: rpm === null ? '—' : String(Math.round(rpm)),
       redlineRpm: bikeProfile.redlineRpm,
       shiftLightRpm: bikeProfile.shiftLightRpm,
       coolantText: coolant === null ? '—' : `${Math.round(convertTemp(coolant, unitSystem))}${tempUnitLabel(unitSystem)}`,
       accelText: `${accel >= 0 ? '+' : ''}${accel.toFixed(2)}G`,
+      hrText: heartRateBpm !== null ? `${Math.round(heartRateBpm)}` : '',
       recording: recorderState === 'recording',
       autoPaused: pauseReason === 'auto',
-      durationText: pauseReason ? 'PAUSED' : formatDuration(activeRideStats.durationMs),
+      manualPaused: pauseReason === 'manual',
+      durationText: pauseReason === 'auto' ? 'Waiting for bike' : pauseReason === 'manual' ? 'PAUSED' : formatDuration(activeRideStats.durationMs),
+      highlightCount: activeRideStats.highlightCount ?? 0,
       connected: obdSnapshot.connected,
     }).catch(() => {});
-  }, [overlayVisible, settings, obdSnapshot, liveSample, recorderState, pauseReason, activeRideStats.durationMs]);
+  }, [overlayVisible, settings, obdSnapshot, liveSample, heartRateBpm, recorderState, pauseReason, activeRideStats.durationMs, activeRideStats.highlightCount]);
 
   const connectDevice = useCallback(
     (device: BluetoothDeviceInfo) => supervisor.manualConnect(async () => {
@@ -770,11 +776,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       startRide,
       pauseRide,
       resumeRide,
+      stayPaused: pauseRide,
       stopRide,
       discardActiveRide,
       watchState,
       watchDevice,
       heartRateBpm,
+      hrvRrMs: null,
+      hasRrData: false,
       watchBatteryPct,
       heartRateZone,
       discoveredWatches,

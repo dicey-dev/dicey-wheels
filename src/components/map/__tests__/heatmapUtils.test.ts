@@ -1,4 +1,10 @@
-import { buildMapPoints, getMetricColor, getMetricLegend } from '../heatmapUtils';
+import {
+  buildMapPoints,
+  getMetricColor,
+  getMetricLegend,
+  getMetricValue,
+  MISSING_DATA_COLOR,
+} from '../heatmapUtils';
 import { TelemetrySample } from '@/types';
 
 function makeSample(overrides: Partial<TelemetrySample> = {}): TelemetrySample {
@@ -13,9 +19,9 @@ function makeSample(overrides: Partial<TelemetrySample> = {}): TelemetrySample {
     headingDeg: 45,
     speedKmh: 60,
     obdSpeedKmh: 60,
-    gpsSpeedKmh: 59,
+    gpsSpeedKmh: null,
     rpm: 4800,
-    gear: 4,
+    gear: null,
     throttlePct: 40,
     engineLoadPct: 55,
     coolantTempC: 88,
@@ -28,35 +34,62 @@ function makeSample(overrides: Partial<TelemetrySample> = {}): TelemetrySample {
     fuelRateLph: 2.8,
     accelMs2: 0.5,
     accelG: 0.05,
-    lateralG: 0.1,
-    leanAngleDeg: 12,
+    lateralG: 0,
+    leanAngleDeg: 0,
     distanceKm: 1.2,
+    segmentIndex: 0,
+    heartRateBpm: 128,
+    hrvRrMs: 510,
     ...overrides,
   };
 }
 
-describe('heatmapUtils', () => {
-  it('interpolates distinct colors across speed and accel ranges', () => {
-    expect(getMetricColor(0, 'speed')).toBe('#22c55e');
-    expect(getMetricColor(140, 'speed')).toBe('#ef4444');
-    expect(getMetricColor(-6, 'accel')).toBe('#ef4444');
+describe('heatmapUtils (Obsidian Ice)', () => {
+  it('interpolates Obsidian Ice colors across speed, accel, hr and returns muted slate for missing values', () => {
+    expect(getMetricColor(0, 'speed')).toBe('#0ea5e9');
+    expect(getMetricColor(140, 'speed')).toBe('#e879f9');
+    expect(getMetricColor(-6, 'accel')).toBe('#f43f5e');
     expect(getMetricColor(0, 'accel')).toBe('#64748b');
     expect(getMetricColor(6, 'accel')).toBe('#22c55e');
+    expect(getMetricColor(null, 'coolant')).toBe(MISSING_DATA_COLOR);
+    expect(getMetricColor(null, 'hr')).toBe(MISSING_DATA_COLOR);
   });
 
-  it('decimates large route arrays while keeping start and end', () => {
+  it('never fabricates fallback values when sensor readings are missing', () => {
+    const empty = makeSample({
+      obdSpeedKmh: null,
+      rpm: null,
+      throttlePct: null,
+      coolantTempC: null,
+      heartRateBpm: null,
+      hrvRrMs: null,
+    });
+    expect(getMetricValue(empty, 'speed')).toBeNull();
+    expect(getMetricValue(empty, 'rpm')).toBeNull();
+    expect(getMetricValue(empty, 'accel')).toBeNull();
+    expect(getMetricValue(empty, 'throttle')).toBeNull();
+    expect(getMetricValue(empty, 'coolant')).toBeNull();
+    expect(getMetricValue(empty, 'hr')).toBeNull();
+    expect(getMetricValue(empty, 'hrv')).toBeNull();
+  });
+
+  it('decimates large route arrays while keeping start, end, highlights and segment breaks', () => {
     const samples = Array.from({ length: 1500 }, (_, i) =>
       makeSample({
         elapsedMs: i * 1000,
         latitude: 13.0 + i * 0.0001,
         longitude: 77.5 + i * 0.0001,
-        speedKmh: 20 + (i % 100),
+        obdSpeedKmh: 20 + (i % 100),
+        segmentIndex: i >= 750 ? 1 : 0,
+        isHighlight: i === 500,
       })
     );
     const pts = buildMapPoints(samples, 'speed', 300);
-    expect(pts.length).toBeLessThanOrEqual(302);
+    expect(pts.length).toBeLessThanOrEqual(308);
     expect(pts[0].idx).toBe(0);
     expect(pts[pts.length - 1].idx).toBe(1499);
+    expect(pts.some((p) => p.idx === 500 && p.highlight)).toBe(true);
+    expect(pts.some((p) => p.segment === 1)).toBe(true);
   });
 
   it('skips samples without valid GPS coordinates', () => {
@@ -64,15 +97,15 @@ describe('heatmapUtils', () => {
       makeSample({ latitude: null, longitude: null }),
       makeSample({ latitude: 13.1, longitude: 77.6 }),
     ];
-    const pts = buildMapPoints(samples, 'rpm');
+    const pts = buildMapPoints(samples, 'hr');
     expect(pts).toHaveLength(1);
     expect(pts[0].idx).toBe(1);
   });
 
-  it('builds unit-aware metric legends', () => {
-    const metricLegend = getMetricLegend('speed', 'metric');
-    const imperialLegend = getMetricLegend('speed', 'imperial');
-    expect(metricLegend.unit).toBe('km/h');
-    expect(imperialLegend.unit).toBe('mph');
+  it('builds unit-aware metric legends including HR and HRV', () => {
+    expect(getMetricLegend('speed', 'metric').unit).toBe('km/h');
+    expect(getMetricLegend('speed', 'imperial').unit).toBe('mph');
+    expect(getMetricLegend('hr', 'metric').unit).toBe('bpm');
+    expect(getMetricLegend('hrv', 'metric').unit).toBe('ms');
   });
 });
