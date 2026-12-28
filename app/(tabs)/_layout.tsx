@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -7,6 +8,7 @@ import {
 } from '@/components/icons/DiceyIcons';
 import { PulseDot } from '@/components/live/PulseDot';
 import { useAppState } from '@/state/AppContext';
+import type { RideRecorderState } from '@/telemetry/rideRecorder';
 import { colors } from '@/theme/colors';
 
 const tabs = [
@@ -18,11 +20,11 @@ const tabs = [
 
 export default function TabLayout() {
   const { recorderState, obdState } = useAppState();
-  return <Navigation recording={recorderState === 'recording'} connected={obdState === 'connected'} />;
+  return <Navigation recorder={recorderState} connected={obdState === 'connected'} />;
 }
 
-const Navigation = memo(function Navigation({ recording, connected }: {
-  recording: boolean;
+const Navigation = memo(function Navigation({ recorder, connected }: {
+  recorder: RideRecorderState;
   connected: boolean;
 }) {
   const { bottom } = useSafeAreaInsets();
@@ -41,7 +43,7 @@ const Navigation = memo(function Navigation({ recording, connected }: {
       tabBarAllowFontScaling: false,
     }}>
       {tabs.map(({ name, title, Icon }) => {
-        const status = name === 'index' && recording ? 'Recording'
+        const status = name === 'index' && recorder !== 'idle' ? (recorder === 'recording' ? 'Recording' : 'Paused')
           : name === 'live' && connected ? 'Connected' : null;
         return (
           <Tabs.Screen key={name} name={name} options={{
@@ -54,7 +56,8 @@ const Navigation = memo(function Navigation({ recording, connected }: {
                 <Icon size={23} color={color} />
                 {status && (
                   <View style={styles.dot}>
-                    {name === 'index' ? <PulseDot color={colors.red} size={7} />
+                    {status === 'Recording' ? <PulseDot color={colors.red} size={7} />
+                      : status === 'Paused' ? <Ionicons name="pause" size={11} color={colors.amber} />
                       : <View style={styles.connected} />}
                   </View>
                 )}

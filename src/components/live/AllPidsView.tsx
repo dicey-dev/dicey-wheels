@@ -1,9 +1,9 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { PID_REGISTRY } from '@/obd';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, label as labelText, numeral } from '@/theme/typography';
+import { body, code, label as labelText, numeral } from '@/theme/typography';
 import { EcuInfo, ObdSnapshot, PidCategory, PidReading } from '@/types';
 import { tapHaptic } from './shared';
 
@@ -19,6 +19,17 @@ const FILTERS: PidFilter[] = [
   'Electrical',
   'Other',
 ];
+
+const GROUP_TITLES: Record<PidFilter, string> = {
+  All: 'All',
+  Engine: 'Engine',
+  Temp: 'Temperatures',
+  Fuel: 'Fuel',
+  Air: 'Air',
+  O2: 'Oxygen sensors',
+  Electrical: 'Electrical',
+  Other: 'Other',
+};
 
 const CATEGORY_FILTER: Record<PidCategory, PidFilter> = {
   engine: 'Engine',
@@ -45,7 +56,7 @@ interface PidRow {
 
 function buildRow(pid: string, reading: PidReading | null): PidRow {
   const definition = PID_REGISTRY[pid];
-  const name = reading?.name ?? definition?.name ?? `Manufacturer parameter ${pid}`;
+  const name = reading?.name ?? definition?.name ?? `Unrecognised parameter ${pid}`;
   const shortName = reading?.shortName ?? definition?.shortName ?? '';
   const unit = reading?.unit ?? definition?.unit ?? '';
   const category = reading?.category ?? definition?.category ?? 'other';
@@ -76,11 +87,9 @@ function spacedHex(rawHex: string): string {
 export interface AllPidsViewProps {
   snapshot: ObdSnapshot;
   ecuInfo: EcuInfo | null;
-  /** Replaces the list while no bike is connected. */
-  emptyState?: React.ReactElement | null;
 }
 
-export const AllPidsView: React.FC<AllPidsViewProps> = ({ snapshot, ecuInfo, emptyState }) => {
+export const AllPidsView: React.FC<AllPidsViewProps> = ({ snapshot, ecuInfo }) => {
   const [filter, setFilter] = useState<PidFilter>('All');
   const [query, setQuery] = useState('');
   const { rawReadings } = snapshot;
@@ -91,12 +100,16 @@ export const AllPidsView: React.FC<AllPidsViewProps> = ({ snapshot, ecuInfo, emp
     return [...pids].sort().map((pid) => buildRow(pid, rawReadings[pid] ?? null));
   }, [rawReadings, supportedPids]);
 
-  const visible = useMemo(() => {
+  const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return rows.filter(
-      (row) =>
-        (filter === 'All' || row.filter === filter) && (!needle || row.haystack.includes(needle))
-    );
+    return FILTERS.filter((group) => group !== 'All' && (filter === 'All' || filter === group))
+      .map((group) => ({
+        title: GROUP_TITLES[group],
+        data: rows.filter(
+          (row) => row.filter === group && (!needle || row.haystack.includes(needle))
+        ),
+      }))
+      .filter((section) => section.data.length > 0);
   }, [rows, filter, query]);
 
   const renderItem = useCallback(
@@ -171,24 +184,27 @@ export const AllPidsView: React.FC<AllPidsViewProps> = ({ snapshot, ecuInfo, emp
         </ScrollView>
       </View>
 
-      <FlatList
-        data={visible}
+      <SectionList
+        sections={sections}
         keyExtractor={(row) => row.pid}
         renderItem={renderItem}
+        renderSectionHeader={({ section }) => (
+          <Text style={styles.sectionHeader} accessibilityRole="header">
+            {section.title}
+            <Text style={styles.sectionCount}>  {section.data.length}</Text>
+          </Text>
+        )}
+        stickySectionHeadersEnabled
         initialNumToRender={12}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentContainerStyle={styles.list}
         ListEmptyComponent={
-          rows.length === 0 && emptyState ? (
-            emptyState
-          ) : (
-            <Text style={styles.empty}>
-              {rows.length === 0
-                ? 'Waiting for the ECU to report its parameters.'
-                : 'No parameters match this filter.'}
-            </Text>
-          )
+          <Text style={styles.empty}>
+            {rows.length === 0
+              ? 'Waiting for the ECU to report its parameters.'
+              : 'No parameters match this search.'}
+          </Text>
         }
       />
     </View>
@@ -245,7 +261,7 @@ const PidRowView = React.memo(function PidRowView({
           <Text style={[styles.meta, styles.range]}>
             {formatReading(reading.minSeen)} – {formatReading(reading.maxSeen)}
           </Text>
-          <Text style={[styles.meta, styles.hex]} numberOfLines={1}>
+          <Text style={styles.hex} numberOfLines={1}>
             {spacedHex(reading.rawHex)}
           </Text>
         </View>
@@ -276,6 +292,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     backgroundColor: colors.surface,
     borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
   chips: { gap: spacing.xs, paddingHorizontal: spacing.lg },
@@ -290,6 +308,15 @@ const styles = StyleSheet.create({
   chipTextSelected: { color: colors.accentBright, fontWeight: '700' },
   list: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl },
   empty: { ...body, textAlign: 'center', paddingVertical: spacing.xxxl },
+  sectionHeader: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '700',
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.sm,
+    backgroundColor: colors.bg,
+  },
+  sectionCount: { color: colors.textMuted, fontWeight: '600', fontVariant: ['tabular-nums'] },
   row: {
     paddingVertical: 14,
     gap: 6,
@@ -299,7 +326,7 @@ const styles = StyleSheet.create({
   rowWaiting: { opacity: 0.55 },
   rowTop: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md },
   rowBottom: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
-  pid: { ...numeral, color: colors.textMuted, fontSize: 12, width: 36 },
+  pid: { ...code, color: colors.accent, width: 36 },
   name: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
   value: { ...numeral, maxWidth: '45%', fontSize: 18, textAlign: 'right' },
   valueText: { fontSize: 13 },
@@ -307,5 +334,5 @@ const styles = StyleSheet.create({
   waiting: { color: colors.textSecondary, fontSize: 12 },
   meta: { ...numeral, color: colors.textMuted, fontSize: 11, fontWeight: '400' },
   range: { marginLeft: 48 },
-  hex: { flexShrink: 1 },
+  hex: { ...code, fontSize: 11, flexShrink: 1 },
 });

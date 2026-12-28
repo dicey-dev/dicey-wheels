@@ -1,123 +1,98 @@
+import { memo } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
-import { MetricStrip } from '@/components/gauges/MetricStrip';
-import { ActionButton, formatNumber, formatSigned, resultHaptic } from '@/components/live/shared';
-import { convertSpeed, DEFAULT_CALIBRATION_OFFSETS, speedUnitLabel } from '@/config/bikeProfile';
-import { useAppState } from '@/state/AppContext';
+import { ActionButton, Collapsible, formatNumber } from '@/components/live/shared';
+import {
+  convertSpeed, convertTemp, DEFAULT_CALIBRATION_OFFSETS, speedUnitLabel, tempUnitLabel,
+} from '@/config/bikeProfile';
+import { useAppState, type AppContextValue } from '@/state/AppContext';
 import { colors, spacing } from '@/theme/colors';
-import { body } from '@/theme/typography';
-import type { CalibrationOffsets, SpeedSourcePreference } from '@/types';
-import { ChoiceRow, saveSettings, Section, StepperRow } from './ui';
+import { body, label, numeral } from '@/theme/typography';
+import type { CalibrationOffsets, ObdSnapshot } from '@/types';
+import { Rows, saveSettings, StepperRow } from './ui';
 
-const SOURCES: ReadonlyArray<{ value: SpeedSourcePreference; label: string }> = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'obd', label: 'OBD' },
-  { value: 'gps', label: 'GPS' },
-];
-const SOURCE_HINTS: Record<SpeedSourcePreference, string> = {
-  auto: 'Uses the bike when connected and falls back to GPS.',
-  obd: 'Uses only the bike. Speed reads zero without a connection.',
-  gps: 'Uses only GPS, even while the bike is connected.',
-};
+const OFFSETS = ['speedScalePct', 'speedOffsetKmh', 'rpmOffset', 'coolantOffsetC', 'voltageOffsetV'] as const;
 
-/** Below this, a 1 km/h rounding step in the ECU reading is too large a share of the speed. */
-const MIN_CALIBRATION_KMH = 20;
-/** Both readings must describe the same moment. */
-const MAX_READING_AGE_MS = 3000;
-const SCALE_LIMIT_PCT = 25;
-
-export function CalibrationSection() {
-  const { settings, updateSettings, rawObdSnapshot, obdSnapshot, gpsSample } = useAppState();
-  const { calibration, unitSystem: units } = settings;
+export const CalibrationSection = memo(function CalibrationSection({ calibration, updateSettings }: {
+  calibration: CalibrationOffsets;
+  updateSettings: AppContextValue['updateSettings'];
+}) {
+  // Speed always comes from the bike, so saving also retires any older GPS preference.
   const patch = (change: Partial<CalibrationOffsets>) =>
-    saveSettings(updateSettings, { calibration: { ...calibration, ...change } });
-
-  const now = Date.now();
-  const obdReadAt = rawObdSnapshot.rawReadings['010D']?.timestamp ?? rawObdSnapshot.timestamp;
-  const obdFresh = rawObdSnapshot.connected && now - obdReadAt <= MAX_READING_AGE_MS;
-  const gpsFresh = gpsSample !== null && now - gpsSample.timestamp <= MAX_READING_AGE_MS;
-  const rawObdKmh = obdFresh ? rawObdSnapshot.speedKmh : null;
-  const bikeKmh = obdFresh ? obdSnapshot.speedKmh : null;
-  const gpsKmh = gpsFresh ? gpsSample.speedKmh : null;
-  const deltaKmh = bikeKmh !== null && gpsKmh !== null ? bikeKmh - gpsKmh : null;
-  const canCalibrate =
-    rawObdKmh !== null && gpsKmh !== null &&
-    rawObdKmh > MIN_CALIBRATION_KMH && gpsKmh > MIN_CALIBRATION_KMH;
-
-  const autoCalibrate = () => {
-    if (rawObdKmh === null || gpsKmh === null) return;
-    // Solve raw * (1 + pct / 100) + offset = gps, so a speed offset the rider set stays valid.
-    const pct = ((gpsKmh - calibration.speedOffsetKmh) / rawObdKmh - 1) * 100;
-    if (Math.abs(pct) > SCALE_LIMIT_PCT) {
-      resultHaptic(false);
-      Alert.alert(
-        'Readings are too far apart',
-        'GPS and the bike differ by more than 25%. Hold a steady speed on an open road and try again.'
-      );
-      return;
-    }
-    resultHaptic(true);
-    void patch({ speedScalePct: Number(pct.toFixed(1)) });
-  };
+    void saveSettings(updateSettings, { calibration: { ...calibration, ...change, speedSource: 'obd' } });
+  const adjusted = OFFSETS.some(key => calibration[key] !== 0);
 
   const reset = () =>
-    Alert.alert('Reset calibration?', 'All offsets return to zero and the speed source to Auto.', [
+    Alert.alert('Reset offsets?', 'Speed, RPM, coolant and voltage return to factory readings.', [
       { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Reset',
-        style: 'destructive',
-        onPress: () => void saveSettings(updateSettings, { calibration: { ...DEFAULT_CALIBRATION_OFFSETS } }),
-      },
+      { text: 'Reset', style: 'destructive', onPress: () => patch(DEFAULT_CALIBRATION_OFFSETS) },
     ]);
 
-  const speed = (kmh: number | null) => formatNumber(kmh === null ? null : convertSpeed(kmh, units));
-  const unit = speedUnitLabel(units);
-  const adjusted = (Object.keys(DEFAULT_CALIBRATION_OFFSETS) as Array<keyof CalibrationOffsets>)
-    .some(key => calibration[key] !== DEFAULT_CALIBRATION_OFFSETS[key]);
-
   return (
-    <Section title="Calibration & offsets">
-      <View>
-        <ChoiceRow label="Speed source" options={SOURCES} value={calibration.speedSource}
-          onChange={speedSource => void patch({ speedSource })} />
-        <Text style={styles.sourceHint}>{SOURCE_HINTS[calibration.speedSource]}</Text>
+    <Collapsible title="Sensor offsets" summary={adjusted ? 'Adjusted' : 'Factory readings'}
+      summaryColor={adjusted ? colors.accent : undefined}>
+      <Rows>
+        <OffsetPreview />
+        <StepperRow signed label="Speed scale" unit="%" step={0.5} min={-25} max={25} digits={1}
+          value={calibration.speedScalePct} onChange={speedScalePct => patch({ speedScalePct })} />
+        <StepperRow signed label="Speed offset" unit="km/h" step={0.5} min={-20} max={20} digits={1}
+          value={calibration.speedOffsetKmh} onChange={speedOffsetKmh => patch({ speedOffsetKmh })} />
+        <StepperRow signed label="RPM offset" unit="rpm" step={25} min={-1000} max={1000}
+          value={calibration.rpmOffset} onChange={rpmOffset => patch({ rpmOffset })} />
+        <StepperRow signed label="Coolant offset" unit="°C" step={1} min={-20} max={20}
+          value={calibration.coolantOffsetC} onChange={coolantOffsetC => patch({ coolantOffsetC })} />
+        <StepperRow signed label="Voltage offset" unit="V" step={0.1} min={-2} max={2} digits={1}
+          value={calibration.voltageOffsetV} onChange={voltageOffsetV => patch({ voltageOffsetV })} />
+        {adjusted && <ActionButton label="Reset offsets" variant="ghost" onPress={reset} style={styles.reset} />}
+      </Rows>
+    </Collapsible>
+  );
+});
+
+/** What the ECU sent beside what the app shows. Mounted only while the section is open. */
+function OffsetPreview() {
+  const { settings, rawObdSnapshot, obdSnapshot } = useAppState();
+  const units = settings.unitSystem;
+  const live = rawObdSnapshot.connected;
+  const rows: Array<[string, string, (snapshot: ObdSnapshot) => string]> = [
+    ['Speed', speedUnitLabel(units), s => formatNumber(s.speedKmh === null ? null : convertSpeed(s.speedKmh, units), 1)],
+    ['RPM', 'rpm', s => formatNumber(s.rpm)],
+    ['Coolant', tempUnitLabel(units), s => formatNumber(s.coolantTempC === null ? null : convertTemp(s.coolantTempC, units))],
+    ['Battery', 'V', s => formatNumber(s.batteryVoltage, 1)],
+  ];
+  return (
+    <View style={styles.preview}>
+      <View style={styles.previewRow}>
+        <Text style={[styles.head, styles.name]}>Live reading</Text>
+        <Text style={[styles.head, styles.cell]}>Raw</Text>
+        <Text style={[styles.head, styles.cell]}>Adjusted</Text>
       </View>
-      <View style={styles.compare}>
-        <MetricStrip size="lg" metrics={[
-          { label: 'Bike', value: speed(bikeKmh), unit },
-          { label: 'GPS', value: speed(gpsKmh), unit },
-          {
-            label: 'Delta',
-            value: formatSigned(deltaKmh === null ? null : convertSpeed(deltaKmh, units)),
-            color: deltaKmh === null ? undefined : Math.abs(deltaKmh) < 2 ? colors.green : colors.amber,
-          },
-        ]} />
-        <ActionButton label="Auto-calibrate to GPS" variant="primary" disabled={!canCalibrate}
-          onPress={autoCalibrate} />
-        {!canCalibrate && (
-          <Text style={styles.hint}>
-            Needs the bike connected, a GPS fix and a steady speed above{' '}
-            {Math.round(convertSpeed(MIN_CALIBRATION_KMH, units))} {unit}.
-          </Text>
-        )}
-      </View>
-      <StepperRow label="Speed scale" unit="%" step={0.5} limit={SCALE_LIMIT_PCT} digits={1}
-        value={calibration.speedScalePct} onChange={speedScalePct => void patch({ speedScalePct })} />
-      <StepperRow label="Speed offset" unit="km/h" step={0.5} limit={20} digits={1}
-        value={calibration.speedOffsetKmh} onChange={speedOffsetKmh => void patch({ speedOffsetKmh })} />
-      <StepperRow label="RPM offset" unit="rpm" step={25} limit={1000} digits={0}
-        value={calibration.rpmOffset} onChange={rpmOffset => void patch({ rpmOffset })} />
-      <StepperRow label="Coolant offset" unit="°C" step={1} limit={20} digits={0}
-        value={calibration.coolantOffsetC} onChange={coolantOffsetC => void patch({ coolantOffsetC })} />
-      <StepperRow label="Voltage offset" unit="V" step={0.1} limit={2} digits={1}
-        value={calibration.voltageOffsetV} onChange={voltageOffsetV => void patch({ voltageOffsetV })} />
-      {adjusted && <ActionButton label="Reset calibration" variant="ghost" onPress={reset} style={styles.reset} />}
-    </Section>
+      {rows.map(([name, unit, read]) => {
+        const raw = live ? read(rawObdSnapshot) : '—';
+        const shown = live ? read(obdSnapshot) : '—';
+        return (
+          <View key={name} style={styles.previewRow} accessible>
+            <Text style={[styles.body, styles.name]}>{name} <Text style={styles.unit}>{unit}</Text></Text>
+            <Text style={[styles.raw, styles.cell]}>{raw}</Text>
+            <Text style={[styles.value, styles.cell, raw !== shown && styles.changed]}>{shown}</Text>
+          </View>
+        );
+      })}
+      {!live && <Text style={styles.hint}>Connect the bike to preview live values.</Text>}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  sourceHint: { ...body, marginTop: -spacing.xs, paddingBottom: spacing.lg },
-  compare: { gap: spacing.lg, paddingVertical: spacing.lg },
-  hint: { ...body, textAlign: 'center' },
-  reset: { marginVertical: spacing.xs },
+  preview: { gap: spacing.sm, paddingBottom: spacing.lg },
+  previewRow: { flexDirection: 'row', alignItems: 'baseline' },
+  head: label,
+  name: { flex: 1.4 },
+  cell: { flex: 1, textAlign: 'right' },
+  body: { ...body, color: colors.text, fontWeight: '600' },
+  unit: { color: colors.textMuted, fontSize: 12 },
+  raw: { ...numeral, color: colors.textSecondary, fontSize: 15, fontWeight: '600' },
+  value: { ...numeral, fontSize: 15 },
+  changed: { color: colors.accentBright },
+  hint: { ...body, fontSize: 12, color: colors.textMuted },
+  reset: { marginTop: spacing.xs },
 });

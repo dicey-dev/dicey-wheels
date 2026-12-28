@@ -57,7 +57,10 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
   lateral_g REAL NOT NULL,
   lean_angle_deg REAL NOT NULL,
   distance_km REAL NOT NULL,
+  segment_index INTEGER NOT NULL DEFAULT 0,
   heart_rate_bpm REAL,
+  hrv_rr_ms REAL,
+  rr_intervals_json TEXT,
   is_highlight INTEGER NOT NULL DEFAULT 0,
   extra_pids_json TEXT
 );
@@ -87,6 +90,17 @@ export async function initializeSchema(db: SqlExecutor): Promise<void> {
     await db.execAsync(
       'ALTER TABLE telemetry_samples ADD COLUMN is_highlight INTEGER NOT NULL DEFAULT 0'
     );
+  }
+  if (!colNames.has('segment_index')) {
+    await db.execAsync(
+      'ALTER TABLE telemetry_samples ADD COLUMN segment_index INTEGER NOT NULL DEFAULT 0'
+    );
+  }
+  if (!colNames.has('hrv_rr_ms')) {
+    await db.execAsync('ALTER TABLE telemetry_samples ADD COLUMN hrv_rr_ms REAL');
+  }
+  if (!colNames.has('rr_intervals_json')) {
+    await db.execAsync('ALTER TABLE telemetry_samples ADD COLUMN rr_intervals_json TEXT');
   }
 }
 

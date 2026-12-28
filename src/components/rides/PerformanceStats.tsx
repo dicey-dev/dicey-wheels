@@ -1,46 +1,49 @@
 import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { Collapsible } from '@/components/live/shared';
 import {
-  convertElevation, convertSpeed, convertTemp, elevationUnitLabel, formatDuration, speedUnitLabel,
-  tempUnitLabel,
+  convertElevation, convertSpeed, elevationUnitLabel, formatDuration, GRAVITY_MS2, speedUnitLabel,
 } from '@/config/bikeProfile';
-import { colors, radii, spacing } from '@/theme/colors';
-import { heading, label as labelText, numeral } from '@/theme/typography';
-import type { PeakEvent, RideStats, UnitSystem } from '@/types';
+import { hasMeasuredObdSpeed } from '@/telemetry/rideStats';
+import { colors, spacing } from '@/theme/colors';
+import { label as labelText, numeral } from '@/theme/typography';
+import type { RideStats, UnitSystem } from '@/types';
+import type { Moment } from './moments';
 
 interface Stat {
   label: string;
   value: string;
   unit?: string;
   secondary?: string;
-  event?: PeakEvent | null;
+  /** Set when the ride still holds the sample behind this peak. */
+  moment?: Moment;
 }
 
-function StatGroup({ title, stats, onPeak }: {
+function StatGroup({ title, stats, onSelect }: {
   title: string;
   stats: Stat[];
-  onPeak?: (event: PeakEvent) => void;
+  onSelect: (moment: Moment) => void;
 }) {
   return (
-    <View style={styles.section}>
-      <Text style={styles.heading}>{title}</Text>
+    <View style={styles.group}>
+      <Text style={styles.groupTitle}>{title}</Text>
       <View style={styles.grid}>
-        {stats.map(({ label, value, unit, secondary, event }) => {
+        {stats.map(({ label, value, unit, secondary, moment }) => {
           const content = (
             <>
               <Text style={styles.label}>{label}</Text>
-              <Text style={styles.value} adjustsFontSizeToFit numberOfLines={1}>
-                {value}{unit && value !== '—' && <Text style={styles.unit}> {unit}</Text>}
+              <Text style={[styles.value, value === '—' && styles.missing]} adjustsFontSizeToFit numberOfLines={1}>
+                {value}{unit && value !== '—' ? <Text style={styles.unit}> {unit}</Text> : null}
               </Text>
-              {secondary && <Text style={styles.secondary}>{secondary}</Text>}
+              {secondary ? <Text style={styles.secondary}>{secondary}</Text> : null}
             </>
           );
-          return event && onPeak ? (
-            <Pressable key={label} accessibilityRole="button" accessibilityHint="Show this peak on the map and chart"
-              onPress={() => onPeak(event)} style={({ pressed }) => [styles.cell, pressed && styles.pressed]}>
+          return moment ? (
+            <Pressable key={label} accessibilityRole="button" accessibilityHint="Shows this peak on the map and timeline"
+              onPress={() => onSelect(moment)} style={({ pressed }) => [styles.cell, pressed && styles.pressed]}>
               {content}
-              <Ionicons style={styles.pin} name="locate" size={16} color={colors.accentBright} />
+              <Ionicons style={styles.pin} name="locate" size={16} color={colors.accent} />
             </Pressable>
           ) : <View key={label} style={styles.cell}>{content}</View>;
         })}
@@ -49,77 +52,75 @@ function StatGroup({ title, stats, onPeak }: {
   );
 }
 
-const fixed = (n: number | null, precision = 0) => n === null ? '—' : n.toFixed(precision);
+const fixed = (n: number | null | undefined, digits = 0) => n == null ? '—' : n.toFixed(digits);
 
-export const PerformanceStats = memo(function PerformanceStats({ stats: s, units, onPeak }: {
+/** Ride totals from direct measurements. Bike figures stay blank on rides without the bike. */
+export const PerformanceStats = memo(function PerformanceStats({ stats: s, peaks, units, onSelect }: {
   stats: RideStats;
+  peaks: Moment[];
   units: UnitSystem;
-  onPeak: (event: PeakEvent) => void;
+  onSelect: (moment: Moment) => void;
 }) {
-  const speed = (n: number) => convertSpeed(n, units).toFixed(1);
-  const temp = (n: number | null) => n === null ? '—' : convertTemp(n, units).toFixed(1);
-  const altitude = (n: number | null) => n === null ? '—' : convertElevation(n, units).toFixed(0);
-  const battery = s.minBatteryVoltage === null || s.maxBatteryVoltage === null
-    ? '—' : `${fixed(s.minBatteryVoltage, 1)}–${fixed(s.maxBatteryVoltage, 1)}`;
+  const bike = hasMeasuredObdSpeed(s);
+  const speed = (kmh: number) => bike ? convertSpeed(kmh, units).toFixed(1) : '—';
+  const altitude = (m: number | null) => fixed(m === null ? null : convertElevation(m, units));
+  const peak = (key: string) => peaks.find(moment => moment.key === key);
+  const force = (label: string, ms2: number, sign: string, key: string): Stat => ({
+    label,
+    value: bike ? `${sign}${(ms2 / GRAVITY_MS2).toFixed(2)}` : '—',
+    unit: 'G',
+    secondary: bike ? `${sign}${ms2.toFixed(1)} m/s²` : undefined,
+    moment: peak(key),
+  });
+  const hasAltitude = s.minAltitudeM !== null;
+  const hasRr = s.avgRrMs != null;
   return (
-    <>
-      <StatGroup title="Speed" onPeak={onPeak} stats={[
-        { label: 'Top speed', value: speed(s.topSpeedKmh), unit: speedUnitLabel(units), event: s.topSpeedEvent },
-        { label: 'Moving time', value: formatDuration(s.movingTimeMs) },
+    <Collapsible title="Performance stats" contentStyle={styles.content}>
+      <StatGroup title="Speed" onSelect={onSelect} stats={[
+        { label: 'Top speed', value: speed(s.topSpeedKmh), unit: speedUnitLabel(units), moment: peak('topSpeed') },
         { label: 'Avg speed', value: speed(s.avgSpeedKmh), unit: speedUnitLabel(units) },
-        { label: 'Moving avg speed', value: speed(s.movingAvgSpeedKmh), unit: speedUnitLabel(units) },
+        { label: 'Moving avg', value: speed(s.movingAvgSpeedKmh), unit: speedUnitLabel(units) },
+        { label: 'Moving time', value: bike ? formatDuration(s.movingTimeMs) : '—' },
       ]} />
-      {(s.avgHeartRateBpm != null || s.maxHeartRateBpm != null || s.caloriesKcal != null) && (
-        <StatGroup title="Rider" stats={[
-          { label: 'Avg heart rate', value: fixed(s.avgHeartRateBpm ?? null), unit: 'bpm' },
-          { label: 'Max heart rate', value: fixed(s.maxHeartRateBpm ?? null), unit: 'bpm' },
-          { label: 'Calories', value: fixed(s.caloriesKcal ?? null), unit: 'kcal' },
+      <StatGroup title="Acceleration" onSelect={onSelect} stats={[
+        force('Peak accel', s.maxAccelMs2, '+', 'accel'),
+        force('Peak braking', s.maxDecelMs2, '−', 'braking'),
+        { label: 'Best 0–60 km/h', value: fixed(bike ? s.bestZeroToSixtySec : null, 2), unit: 's' },
+        { label: 'Best 0–100 km/h', value: fixed(bike ? s.bestZeroToHundredSec : null, 2), unit: 's' },
+      ]} />
+      {s.avgHeartRateBpm != null && (
+        <StatGroup title="Rider" onSelect={onSelect} stats={[
+          { label: 'Avg heart rate', value: fixed(s.avgHeartRateBpm), unit: 'bpm' },
+          { label: 'Max heart rate', value: fixed(s.maxHeartRateBpm), unit: 'bpm', moment: peak('maxHr') },
+          ...(hasRr ? [
+            { label: 'Avg RR', value: fixed(s.avgRrMs), unit: 'ms' },
+            { label: 'RR range', value: `${fixed(s.minRrMs)}–${fixed(s.maxRrMs)}`, unit: 'ms' },
+          ] : []),
         ]} />
       )}
-      <StatGroup title="Dynamics" onPeak={onPeak} stats={[
-        { label: 'Peak accel', value: `+${fixed(s.maxAccelMs2, 1)}`, unit: 'm/s²', secondary: `${fixed(s.maxAccelG, 2)} G`,
-          event: s.maxAccelEvent },
-        { label: 'Peak braking', value: `-${fixed(s.maxDecelMs2, 1)}`, unit: 'm/s²', secondary: `${fixed(s.maxDecelG, 2)} G`,
-          event: s.maxDecelEvent },
-        { label: 'Max lean left', value: `${fixed(s.maxLeanLeftDeg, 1)}°` },
-        { label: 'Max lean right', value: `${fixed(s.maxLeanRightDeg, 1)}°` },
-        { label: 'Best 0–60 km/h', value: fixed(s.bestZeroToSixtySec, 2), unit: 's' },
-        { label: 'Best 0–100 km/h', value: fixed(s.bestZeroToHundredSec, 2), unit: 's' },
-      ]} />
-      {s.hasObdData && (
-        <StatGroup title="Engine & bike" stats={[
-          { label: 'Max RPM', value: fixed(s.maxRpm) },
-          { label: 'Avg RPM', value: fixed(s.avgRpm) },
-          { label: 'Max throttle', value: fixed(s.maxThrottlePct, 1), unit: '%' },
-          { label: 'Avg engine load', value: fixed(s.avgEngineLoadPct, 1), unit: '%' },
-          { label: 'Max coolant', value: temp(s.maxCoolantTempC), unit: tempUnitLabel(units) },
-          { label: 'Max oil temp', value: temp(s.maxOilTempC), unit: tempUnitLabel(units) },
-          { label: 'Battery min–max', value: battery, unit: 'V' },
-          { label: 'Discovered PIDs', value: String(s.discoveredPidCount) },
+      {hasAltitude && (
+        <StatGroup title="Elevation" onSelect={onSelect} stats={[
+          { label: 'Gain', value: altitude(s.elevationGainM), unit: elevationUnitLabel(units) },
+          { label: 'Loss', value: altitude(s.elevationLossM), unit: elevationUnitLabel(units) },
+          { label: 'Lowest', value: altitude(s.minAltitudeM), unit: elevationUnitLabel(units) },
+          { label: 'Highest', value: altitude(s.maxAltitudeM), unit: elevationUnitLabel(units) },
         ]} />
       )}
-      <StatGroup title="Elevation" stats={[
-        { label: 'Elevation gain', value: altitude(s.elevationGainM), unit: elevationUnitLabel(units) },
-        { label: 'Elevation loss', value: altitude(s.elevationLossM), unit: elevationUnitLabel(units) },
-        { label: 'Min altitude', value: altitude(s.minAltitudeM), unit: elevationUnitLabel(units) },
-        { label: 'Max altitude', value: altitude(s.maxAltitudeM), unit: elevationUnitLabel(units) },
-      ]} />
-    </>
+    </Collapsible>
   );
 });
 
 const styles = StyleSheet.create({
-  section: { gap: spacing.md },
-  heading,
-  grid: {
-    flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.xl, padding: spacing.lg,
-    borderRadius: radii.lg, backgroundColor: colors.surface,
-  },
+  content: { gap: spacing.xxl },
+  group: { gap: spacing.md },
+  groupTitle: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.lg },
   cell: { width: '50%', paddingRight: spacing.md, gap: 3 },
   pin: { position: 'absolute', top: 0, right: spacing.lg },
   label: labelText,
   value: { ...numeral, fontSize: 19 },
+  missing: { color: colors.textMuted },
   unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
-  secondary: { ...numeral, color: colors.textSecondary, fontSize: 13 },
+  secondary: { color: colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
   pressed: { opacity: 0.6 },
 });

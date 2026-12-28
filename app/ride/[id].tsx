@@ -6,11 +6,16 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { TelemetryChart, type ChartMetricKey } from '@/components/charts/TelemetryChart';
+import { TelemetryChart, type BikeTrace, type WatchTrace } from '@/components/charts/TelemetryChart';
 import { MetricStrip } from '@/components/gauges/MetricStrip';
-import { ActionButton } from '@/components/live/shared';
+import { BottomSheet, SheetRow } from '@/components/live/BottomSheet';
+import { ALL_METRICS, MetricPicker } from '@/components/live/MetricPicker';
+import { ActionButton, Collapsible } from '@/components/live/shared';
 import { FullScreenMapModal } from '@/components/map/FullScreenMapModal';
+import { getMetricValue } from '@/components/map/heatmapUtils';
 import { RideMapOverlay } from '@/components/map/RideMapOverlay';
+import { ExportSheet } from '@/components/rides/ExportSheet';
+import { buildPeaks, type Moment } from '@/components/rides/moments';
 import { ParameterSummary } from '@/components/rides/ParameterSummary';
 import { PerformanceStats } from '@/components/rides/PerformanceStats';
 import { RideHighlights } from '@/components/rides/RideHighlights';
@@ -19,50 +24,16 @@ import { TelemetryStrip } from '@/components/rides/TelemetryStrip';
 import {
   convertDistance, convertSpeed, distanceUnitLabel, formatDuration, speedUnitLabel,
 } from '@/config/bikeProfile';
-import { exportAndShareRide, type RideExportFormat } from '@/export/rideExporter';
 import { useAppState, type AppContextValue } from '@/state/AppContext';
 import { rideRepository } from '@/storage/rideRepository';
-import { hasValidPosition } from '@/telemetry/rideStats';
+import { hasMeasuredObdSpeed, hasValidPosition } from '@/telemetry/rideStats';
 import { colors, radii, spacing } from '@/theme/colors';
 import { body, heading } from '@/theme/typography';
-import type { HeatmapMetric, MapStyleId, PeakEvent, RideDetail, UnitSystem } from '@/types';
-
-const mapMetrics = [
-  ['speed', 'Speed'], ['rpm', 'RPM'], ['accel', 'Accel / Brake'],
-  ['throttle', 'Throttle'], ['lean', 'Lean'], ['coolant', 'Coolant'],
-] as const;
-const chartMetrics = [
-  ['speed', 'Speed'], ['rpm', 'RPM'], ['accel', 'Accel'],
-  ['throttle', 'Throttle'], ['elevation', 'Elevation'], ['coolant', 'Coolant'],
-] as const;
-const chartMetricsWithHeart = [...chartMetrics, ['heartRate', 'Heart rate']] as const;
-const formats: RideExportFormat[] = ['gpx', 'csv', 'json'];
+import type { HeatmapMetric, MapStyleId, RideDetail, UnitSystem } from '@/types';
 
 function goBack() {
   if (router.canGoBack()) router.back();
   else router.replace('/rides');
-}
-
-function MetricTabs<T extends string>({ options, selected, onSelect }: {
-  options: ReadonlyArray<readonly [T, string]>;
-  selected: T;
-  onSelect: (key: T) => void;
-}) {
-  const bar = useRef<ScrollView>(null);
-  useEffect(() => {
-    // Peak shortcuts can select a metric while the bar is scrolled to the far end.
-    if (selected === 'speed' || selected === 'accel') bar.current?.scrollTo({ x: 0, animated: true });
-  }, [selected]);
-  return (
-    <ScrollView ref={bar} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
-      {options.map(([key, label]) => (
-        <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: selected === key }}
-          style={[styles.chip, selected === key && styles.activeChip]} onPress={() => onSelect(key)}>
-          <Text style={[styles.chipLabel, selected === key && styles.activeLabel]}>{label}</Text>
-        </Pressable>
-      ))}
-    </ScrollView>
-  );
 }
 
 function EditRide({ ride, onCancel, onSave }: {
@@ -125,10 +96,12 @@ const Details = memo(function Details({
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [exporting, setExporting] = useState<RideExportFormat | null>(null);
-  const [mapMetric, setMapMetric] = useState<HeatmapMetric>('speed');
-  const [chartMetric, setChartMetric] = useState<ChartMetricKey>('speed');
+  const [sheet, setSheet] = useState<'share' | 'more' | null>(null);
+  // One selection drives everything: the map pin, both timeline traces and the readout.
   const [activeSampleIndex, setActiveSampleIndex] = useState<number | null>(null);
+  const [mapMetric, setMapMetric] = useState<HeatmapMetric>('speed');
+  const [bikeTrace, setBikeTrace] = useState<BikeTrace>('speed');
+  const [watchTrace, setWatchTrace] = useState<WatchTrace>('hr');
   const [fullMapOpen, setFullMapOpen] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const mapY = useRef(0);
@@ -145,24 +118,37 @@ const Details = memo(function Details({
   }, [id, attempt]);
 
   const samples = ride?.samples;
-  const hasTrack = useMemo(() => samples?.some(hasValidPosition), [samples]);
-  const hasHeartRate = useMemo(() => samples?.some(s => s.heartRateBpm != null), [samples]);
-  const showSample = useCallback((index: number) => {
-    setActiveSampleIndex(index);
-    scroll.current?.scrollTo({ y: mapY.current, animated: true });
-  }, []);
-  const selectPeak = useCallback((event: PeakEvent) => {
-    if (!samples?.length) return;
-    const index = samples.findIndex(s => s.timestamp === event.timestamp && s.elapsedMs === event.elapsedMs);
-    if (index < 0) {
-      Alert.alert('Point unavailable', 'The original sample is missing from this ride.');
-      return;
-    }
-    const metric = event === ride?.stats.topSpeedEvent ? 'speed' : 'accel';
+  const stats = ride?.stats;
+  const hasTrack = useMemo(() => samples?.some(hasValidPosition) ?? false, [samples]);
+  const recorded = useMemo(
+    () => new Set(ALL_METRICS.filter(metric => samples?.some(sample => getMetricValue(sample, metric) !== null))),
+    [samples],
+  );
+  const availableMetrics = useMemo(() => ALL_METRICS.filter(metric => recorded.has(metric)), [recorded]);
+  const unavailable = useMemo(() => Object.fromEntries(
+    ALL_METRICS.filter(metric => !recorded.has(metric)).map(metric => [
+      metric,
+      metric === 'hrv' ? 'No RR intervals recorded'
+        : metric === 'hr' ? 'No heart rate recorded' : 'Not recorded on this ride',
+    ]),
+  ) as Partial<Record<HeatmapMetric, string>>, [recorded]);
+  const peaks = useMemo(() => samples && stats ? buildPeaks(samples, stats, units) : [], [samples, stats, units]);
+
+  // Changing a metric recolours the route and swaps its own trace. The cursor never moves.
+  const selectMetric = useCallback((metric: HeatmapMetric) => {
     setMapMetric(metric);
-    setChartMetric(metric);
-    showSample(index);
-  }, [samples, ride?.stats, showSample]);
+    if (metric === 'hr' || metric === 'hrv') setWatchTrace(metric);
+    else setBikeTrace(metric);
+  }, []);
+  const selectBikeTrace = useCallback((trace: BikeTrace) => {
+    setBikeTrace(trace);
+    if (trace !== 'elevation' && recorded.has(trace)) setMapMetric(trace);
+  }, [recorded]);
+  const selectMoment = useCallback((moment: Moment) => {
+    setActiveSampleIndex(moment.index);
+    if (moment.metric) selectMetric(moment.metric);
+    scroll.current?.scrollTo({ y: mapY.current, animated: true });
+  }, [selectMetric]);
 
   if (loading) return <ActivityIndicator accessibilityLabel="Loading ride" color={colors.accent} style={styles.flex} />;
   if (!ride || ride.endedAt === null) {
@@ -175,8 +161,6 @@ const Details = memo(function Details({
     );
   }
 
-  const { stats } = ride;
-  const busy = deleting || exporting !== null;
   const remove = () => Alert.alert('Delete ride?', `“${ride.title}” and its telemetry will be permanently deleted.`, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: async () => {
@@ -190,16 +174,10 @@ const Details = memo(function Details({
       }
     } },
   ]);
-  const share = async (format: RideExportFormat) => {
-    setExporting(format);
-    try {
-      await exportAndShareRide(ride, format);
-    } catch (error) {
-      Alert.alert('Export failed', error instanceof Error ? error.message : 'Please try again.');
-    } finally {
-      setExporting(null);
-    }
-  };
+  const active = activeSampleIndex === null ? undefined : ride.samples[activeSampleIndex];
+  const bike = hasMeasuredObdSpeed(ride.stats);
+  const speed = (kmh: number) => bike ? convertSpeed(kmh, units).toFixed(0) : '—';
+  const maxHr = ride.stats.maxHeartRateBpm;
 
   return (
     <>
@@ -208,72 +186,90 @@ const Details = memo(function Details({
           style={styles.icon}>
           <Ionicons name="chevron-back" size={24} color={colors.text} />
         </Pressable>
-        <View style={styles.flex} />
-        <Pressable accessibilityRole="button" accessibilityLabel="Edit ride" disabled={busy}
-          onPress={() => setEditing(true)} style={styles.icon}>
-          <Ionicons name="create-outline" size={21} color={colors.text} />
+        <View style={styles.flex}>
+          <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{ride.title}</Text>
+          <Text style={styles.date} numberOfLines={1}>{rideDate(ride.startedAt)}</Text>
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Share ride" disabled={deleting}
+          onPress={() => setSheet('share')} style={({ pressed }) => [styles.share, pressed && styles.pressed]}>
+          <Ionicons name="share-outline" size={18} color={colors.accent} />
+          <Text style={styles.shareText}>Share</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Show export options"
-          onPress={() => scroll.current?.scrollToEnd({ animated: true })} style={styles.icon}>
-          <Ionicons name="share-outline" size={21} color={colors.text} />
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Delete ride" disabled={busy}
-          onPress={remove} style={styles.icon}>
-          {deleting ? <ActivityIndicator color={colors.red} /> : <Ionicons name="trash-outline" color={colors.text} size={21} />}
+        <Pressable accessibilityRole="button" accessibilityLabel="More ride options" disabled={deleting}
+          onPress={() => setSheet('more')} style={styles.icon}>
+          {deleting ? <ActivityIndicator color={colors.red} />
+            : <Ionicons name="ellipsis-horizontal" size={22} color={colors.text} />}
         </Pressable>
       </View>
       <ScrollView ref={scroll} contentContainerStyle={styles.content}>
-        <View style={styles.intro}>
-          <Text accessibilityRole="header" style={styles.title}>{ride.title}</Text>
-          <Text style={styles.body}>{rideDate(ride.startedAt)} · {ride.bikeName}</Text>
-          <RideBadges ride={ride} />
-        </View>
-        <MetricStrip size="lg" metrics={[
-          { label: 'Dist', value: convertDistance(stats.distanceKm, units).toFixed(1), unit: distanceUnitLabel(units) },
-          { label: 'Time', value: formatDuration(stats.durationMs) },
-          { label: 'Top', value: convertSpeed(stats.topSpeedKmh, units).toFixed(0), unit: speedUnitLabel(units) },
+        <MetricStrip size="lg" columns={maxHr != null ? 3 : 2} metrics={[
+          { label: 'Distance', value: convertDistance(ride.stats.distanceKm, units).toFixed(1), unit: distanceUnitLabel(units) },
+          { label: 'Duration', value: formatDuration(ride.stats.durationMs) },
+          { label: 'Top speed', value: speed(ride.stats.topSpeedKmh), unit: speedUnitLabel(units) },
+          { label: 'Avg speed', value: speed(ride.stats.avgSpeedKmh), unit: speedUnitLabel(units) },
+          ...(maxHr != null ? [{ label: '♥ Max HR', value: maxHr.toFixed(0), unit: 'bpm', color: colors.hr }] : []),
         ]} />
+        <RideBadges ride={ride} />
+
         <View style={styles.analysis} onLayout={event => { mapY.current = event.nativeEvent.layout.y; }}>
           {hasTrack ? (
-            <>
-              <RideMapOverlay samples={ride.samples} height={340} units={units} metric={mapMetric}
+            <View>
+              <RideMapOverlay samples={ride.samples} height={320} units={units} metric={mapMetric} showLegend={false}
                 mapStyle={mapStyle} onChangeMapStyle={onChangeMapStyle} onExpandPress={() => setFullMapOpen(true)}
                 activeSampleIndex={activeSampleIndex} onSelectSampleIndex={setActiveSampleIndex}
-                topSpeedEvent={stats.topSpeedEvent} maxAccelEvent={stats.maxAccelEvent} maxDecelEvent={stats.maxDecelEvent} />
-              <MetricTabs<HeatmapMetric> options={mapMetrics} selected={mapMetric} onSelect={setMapMetric} />
-            </>
-          ) : <Text style={styles.body}>No GPS track was recorded.</Text>}
-          <TelemetryStrip hasTrack={!!hasTrack} sample={activeSampleIndex === null ? undefined : ride.samples[activeSampleIndex]}
-            sampleCount={stats.sampleCount} units={units} clear={() => setActiveSampleIndex(null)} />
+                topSpeedEvent={bike ? ride.stats.topSpeedEvent : null}
+                maxAccelEvent={bike ? ride.stats.maxAccelEvent : null}
+                maxDecelEvent={bike ? ride.stats.maxDecelEvent : null} maxHrEvent={ride.stats.maxHrEvent} />
+              <View style={styles.metricPicker}>
+                <MetricPicker metric={mapMetric} units={units} onChange={selectMetric} unavailable={unavailable} />
+              </View>
+            </View>
+          ) : (
+            <View style={styles.noRoute}>
+              <Ionicons name="navigate-outline" size={18} color={colors.textMuted} />
+              <Text style={styles.body}>No route recorded. The timeline below is complete.</Text>
+            </View>
+          )}
+          <TelemetryStrip hasTrack={hasTrack} sample={active} sampleCount={ride.samples.length} units={units}
+            clear={() => setActiveSampleIndex(null)} />
+          {ride.samples.length > 0 && (
+            <TelemetryChart samples={ride.samples} units={units}
+              bikeTrace={bikeTrace} onChangeBikeTrace={selectBikeTrace}
+              watchTrace={watchTrace} onChangeWatchTrace={selectMetric}
+              hasHeartRate={recorded.has('hr')} hasRrData={recorded.has('hrv')}
+              activeSampleIndex={activeSampleIndex} onScrub={setActiveSampleIndex} />
+          )}
         </View>
+
+        <RideHighlights samples={ride.samples} peaks={peaks} units={units} activeIndex={activeSampleIndex}
+          onSelect={selectMoment} />
+
         <View style={styles.analysis}>
-          <TelemetryChart samples={ride.samples} metric={chartMetric} units={units}
-            activeIndex={activeSampleIndex} onScrubIndex={setActiveSampleIndex} />
-          <MetricTabs<ChartMetricKey> options={hasHeartRate ? chartMetricsWithHeart : chartMetrics}
-            selected={chartMetric} onSelect={setChartMetric} />
-        </View>
-        <RideHighlights samples={ride.samples} units={units} onSelect={showSample} />
-        {!!ride.notes && <View style={styles.intro}>
-          <Text style={styles.heading}>Ride notes</Text>
-          <Text selectable style={styles.body}>{ride.notes}</Text>
-        </View>}
-        <PerformanceStats stats={stats} units={units} onPeak={selectPeak} />
-        <ParameterSummary samples={ride.samples} units={units} />
-        <View style={styles.intro}>
-          <Text style={styles.heading}>Export</Text>
-          <View style={styles.actions}>
-            {formats.map(format => (
-              <ActionButton key={format} label={format.toUpperCase()} icon="download-outline" style={styles.flex}
-                busy={exporting === format} disabled={busy} onPress={() => void share(format)} />
-            ))}
-          </View>
+          <PerformanceStats stats={ride.stats} peaks={peaks} units={units} onSelect={selectMoment} />
+          <ParameterSummary samples={ride.samples} units={units} />
+          <Collapsible title="Ride notes" summary={ride.notes ? undefined : 'Empty'} contentStyle={styles.noteBody}>
+            {ride.notes ? <Text selectable style={styles.body}>{ride.notes}</Text> : null}
+            <ActionButton label={ride.notes ? 'Edit notes' : 'Add notes'} icon="create-outline"
+              onPress={() => setEditing(true)} />
+          </Collapsible>
         </View>
       </ScrollView>
+
+      <ExportSheet ride={ride} hasTrack={hasTrack} visible={sheet === 'share'} onClose={() => setSheet(null)} />
+      <BottomSheet visible={sheet === 'more'} onClose={() => setSheet(null)} title={ride.title}>
+        <View>
+          <SheetRow label="Edit title & notes" icon="create-outline"
+            onPress={() => { setSheet(null); setEditing(true); }} />
+          <SheetRow label="Delete ride" icon="trash-outline" color={colors.red}
+            onPress={() => { setSheet(null); remove(); }} />
+        </View>
+      </BottomSheet>
       <FullScreenMapModal visible={fullMapOpen} onClose={() => setFullMapOpen(false)} title={ride.title}
-        samples={ride.samples} metric={mapMetric} onChangeMetric={setMapMetric} units={units}
-        mapStyle={mapStyle} onChangeMapStyle={onChangeMapStyle}
+        samples={ride.samples} metric={mapMetric} onChangeMetric={selectMetric} availableMetrics={availableMetrics}
+        units={units} mapStyle={mapStyle} onChangeMapStyle={onChangeMapStyle}
         activeSampleIndex={activeSampleIndex} onSelectSampleIndex={setActiveSampleIndex}
-        topSpeedEvent={stats.topSpeedEvent} maxAccelEvent={stats.maxAccelEvent} maxDecelEvent={stats.maxDecelEvent} />
+        topSpeedEvent={bike ? ride.stats.topSpeedEvent : null} maxAccelEvent={bike ? ride.stats.maxAccelEvent : null}
+        maxDecelEvent={bike ? ride.stats.maxDecelEvent : null} maxHrEvent={ride.stats.maxHrEvent} />
       {editing && (
         <EditRide ride={ride} onCancel={() => setEditing(false)} onSave={async changes => {
           await updateRideMeta(ride.id, changes);
@@ -305,26 +301,31 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   flex: { flex: 1 },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: spacing.lg },
-  toolbar: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: spacing.xs },
+  toolbar: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: spacing.xs },
   icon: { minHeight: 48, minWidth: 46, alignItems: 'center', justifyContent: 'center' },
   content: {
     width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: spacing.lg,
-    paddingTop: spacing.xs, gap: spacing.xxl, paddingBottom: 40,
+    paddingTop: spacing.xs, gap: spacing.xl, paddingBottom: 40,
   },
-  intro: { gap: spacing.sm },
-  title: { color: colors.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.7 },
+  title: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.3 },
+  date: { color: colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
+  share: {
+    flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 14,
+    borderRadius: radii.pill, backgroundColor: colors.accentMuted,
+  },
+  shareText: { color: colors.accentBright, fontSize: 14, fontWeight: '700' },
+  pressed: { opacity: 0.7 },
   heading,
   body,
   analysis: { gap: spacing.md },
-  tabs: { gap: spacing.xs },
-  chip: {
-    minHeight: 40, borderRadius: radii.pill, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center',
+  metricPicker: { position: 'absolute', left: spacing.md, bottom: 24, alignItems: 'flex-start' },
+  noRoute: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 52, paddingHorizontal: spacing.lg,
+    borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface,
   },
-  chipLabel: { color: colors.textSecondary, fontWeight: '600', fontSize: 13 },
-  activeChip: { backgroundColor: colors.accentMuted },
-  activeLabel: { color: colors.accentBright, fontWeight: '700' },
+  noteBody: { gap: spacing.md },
   actions: { flexDirection: 'row', gap: spacing.sm },
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)' },
+  overlay: { flex: 1, backgroundColor: colors.backdrop },
   modalContent: { flexGrow: 1, padding: spacing.lg, justifyContent: 'center' },
   dialog: {
     backgroundColor: colors.surface, padding: spacing.xl, gap: spacing.md,

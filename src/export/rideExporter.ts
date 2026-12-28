@@ -1,5 +1,5 @@
 import type { RideDetail, TelemetrySample } from '@/types';
-import { hasValidPosition } from '@/telemetry/rideStats';
+import { hasValidPosition, type RecordedStats } from '@/telemetry/rideStats';
 
 export type RideExportFormat = 'gpx' | 'csv' | 'json';
 
@@ -11,7 +11,7 @@ const FORMAT_INFO: Record<RideExportFormat, { mimeType: string; uti: string }> =
 
 const TELEMETRY_NAMESPACE = 'urn:dicey-wheels:telemetry:1';
 
-type ScalarField = Exclude<keyof TelemetrySample, 'id' | 'rideId' | 'extraPids'>;
+type ScalarField = Exclude<keyof TelemetrySample, 'id' | 'rideId' | 'extraPids' | 'rrIntervalsMs'>;
 
 const CSV_COLUMNS: readonly ScalarField[] = [
   'timestamp',
@@ -25,7 +25,6 @@ const CSV_COLUMNS: readonly ScalarField[] = [
   'obdSpeedKmh',
   'gpsSpeedKmh',
   'rpm',
-  'gear',
   'throttlePct',
   'engineLoadPct',
   'coolantTempC',
@@ -38,20 +37,18 @@ const CSV_COLUMNS: readonly ScalarField[] = [
   'fuelRateLph',
   'accelMs2',
   'accelG',
-  'lateralG',
-  'leanAngleDeg',
+  'segmentIndex',
   'distanceKm',
   'heartRateBpm',
+  'hrvRrMs',
   'isHighlight',
 ];
 
 const GPX_EXTENSIONS: ReadonlyArray<{ tag: string; field: ScalarField; digits: number }> = [
   { tag: 'speed', field: 'speedKmh', digits: 1 },
   { tag: 'rpm', field: 'rpm', digits: 0 },
-  { tag: 'gear', field: 'gear', digits: 0 },
   { tag: 'throttle', field: 'throttlePct', digits: 1 },
   { tag: 'accel', field: 'accelMs2', digits: 2 },
-  { tag: 'lean', field: 'leanAngleDeg', digits: 1 },
   { tag: 'coolant', field: 'coolantTempC', digits: 1 },
   { tag: 'hr', field: 'heartRateBpm', digits: 0 },
 ];
@@ -69,6 +66,21 @@ function escapeXml(text: string): string {
   );
 }
 
+function intervals(sample: TelemetrySample): number[] {
+  if (sample.rrIntervalsMs?.length) return sample.rrIntervalsMs;
+  return sample.hrvRrMs == null ? [] : [sample.hrvRrMs];
+}
+
+function watchMeasurements(sample: TelemetrySample) {
+  const raw = sample.extraPids?.['raw.watch'];
+  if (typeof raw !== 'string') return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 function trackPoint(sample: TelemetrySample & { latitude: number; longitude: number }): string {
   const lines = [
     `      <trkpt lat="${sample.latitude.toFixed(7)}" lon="${sample.longitude.toFixed(7)}">`,
@@ -77,22 +89,33 @@ function trackPoint(sample: TelemetrySample & { latitude: number; longitude: num
   lines.push(`        <time>${new Date(sample.timestamp).toISOString()}</time>`);
   lines.push('        <extensions>');
   for (const { tag, field, digits } of GPX_EXTENSIONS) {
+    if ((tag === 'speed' || tag === 'accel') && sample.obdSpeedKmh === null) continue;
     const value = sample[field];
     if (typeof value === 'number' && Number.isFinite(value)) {
       lines.push(`          <dw:${tag}>${value.toFixed(digits)}</dw:${tag}>`);
     }
   }
+  for (const ms of intervals(sample)) lines.push(`          <dw:rr_ms>${ms}</dw:rr_ms>`);
+  if (sample.isHighlight) lines.push('          <dw:highlight>true</dw:highlight>');
   lines.push('        </extensions>', '      </trkpt>');
   return lines.join('\n');
 }
 
 /** GPX 1.1 track. Samples without a GPS fix cannot be represented and are omitted. */
 export function generateGpx(ride: RideDetail): string {
-  const points = ride.samples.flatMap((sample) =>
-    hasValidPosition(sample)
-      ? [trackPoint(sample as TelemetrySample & { latitude: number; longitude: number })]
-      : []
-  );
+  const points: string[] = [];
+  let segment: number | null = null;
+  for (const sample of ride.samples) {
+    if (!hasValidPosition(sample)) continue;
+    const index = sample.segmentIndex ?? 0;
+    if (index !== segment) {
+      if (segment !== null) points.push('    </trkseg>');
+      points.push('    <trkseg>');
+      segment = index;
+    }
+    points.push(trackPoint(sample));
+  }
+  if (segment !== null) points.push('    </trkseg>');
   const title = escapeXml(ride.title);
   const description = escapeXml(ride.notes);
   return [
@@ -111,9 +134,7 @@ export function generateGpx(ride: RideDetail): string {
     ...(description ? [`    <desc>${description}</desc>`] : []),
     `    <src>${escapeXml(ride.bikeName)}</src>`,
     '    <type>motorcycling</type>',
-    '    <trkseg>',
     ...points,
-    '    </trkseg>',
     '  </trk>',
     '</gpx>',
     '',
@@ -133,18 +154,44 @@ export function generateCsv(ride: RideDetail): string {
   ].sort();
   const rows = ride.samples.map((sample) => [
     new Date(sample.timestamp).toISOString(),
-    ...CSV_COLUMNS.map((field) => sample[field]),
+    ...CSV_COLUMNS.map(field => {
+      if (field === 'segmentIndex') return sample.segmentIndex ?? 0;
+      if (field === 'isHighlight') return sample.isHighlight ?? false;
+      if (field === 'hrvRrMs') return sample.hrvRrMs ?? sample.rrIntervalsMs?.at(-1);
+      if (sample.obdSpeedKmh === null && ['speedKmh', 'accelMs2', 'accelG'].includes(field)) return null;
+      return sample[field];
+    }),
+    intervals(sample).join('|'),
     ...extraKeys.map((key) => sample.extraPids?.[key]),
   ]);
   return (
-    [['time', ...CSV_COLUMNS, ...extraKeys], ...rows]
+    [['time', ...CSV_COLUMNS.map(name => name.replace(/[A-Z]/g, ch => '_' + ch.toLowerCase())),
+      'rr_intervals_ms', ...extraKeys], ...rows]
       .map((row) => row.map(csvCell).join(','))
       .join('\n') + '\n'
   );
 }
 
 export function generateJson(ride: RideDetail): string {
-  return JSON.stringify(ride, null, 2);
+  const removed = new Set([
+    'gear', 'leanAngleDeg', 'lateralG', 'maxLeanLeftDeg', 'maxLeanRightDeg',
+    'caloriesKcal', 'estimatedCalories', 'raw.watch',
+  ]);
+  const samples = ride.samples.map(sample => ({
+    ...sample,
+    segmentIndex: sample.segmentIndex ?? 0,
+    watchMeasurements: watchMeasurements(sample),
+    hrvRrMs: sample.hrvRrMs ?? sample.rrIntervalsMs?.at(-1) ?? null,
+    rrIntervalsMs: intervals(sample),
+    isHighlight: sample.isHighlight ?? false,
+  }));
+  const { pauseEvents = [], ...summary } = ride.stats as RecordedStats;
+  const stats = {
+    avgRrMs: null, minRrMs: null, maxRrMs: null, hasRrData: false, maxHrEvent: null,
+    ...summary,
+  };
+  return JSON.stringify({ ...ride, stats, pauseEvents, samples }, (key, value) =>
+    removed.has(key) ? undefined : value, 2);
 }
 
 const GENERATORS: Record<RideExportFormat, (ride: RideDetail) => string> = {
@@ -168,6 +215,9 @@ export async function exportAndShareRide(
   ride: RideDetail,
   format: RideExportFormat
 ): Promise<string> {
+  if (format === 'gpx' && !ride.samples.some(hasValidPosition)) {
+    throw new Error('No route recorded. Choose CSV or JSON.');
+  }
   const [FileSystem, Sharing] = await Promise.all([
     import('expo-file-system'),
     import('expo-sharing'),

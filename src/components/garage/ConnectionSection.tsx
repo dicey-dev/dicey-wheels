@@ -2,7 +2,7 @@ import { memo, useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { isAvailable } from '@modules/obd-bluetooth';
-import { ObdPlugIcon } from '@/components/icons/DiceyIcons';
+import { ScramblerIcon } from '@/components/icons/DiceyIcons';
 import { ActionButton } from '@/components/live/shared';
 import { obdManager } from '@/obd/obdManager';
 import type { AppContextValue } from '@/state/AppContext';
@@ -10,18 +10,17 @@ import { colors, spacing } from '@/theme/colors';
 import { body, heading, label, numeral } from '@/theme/typography';
 import type { BluetoothDeviceInfo, ObdConnectionState, PermissionStatusReport } from '@/types';
 import { DeviceRow } from './DeviceRow';
-import { HandshakeLog } from './HandshakeLog';
-import { Disclosure, saveSettings, Section, SettingRow, ToggleRow } from './ui';
+import { saveSettings, Section, SettingRow, ToggleRow } from './ui';
 
 const STATUS: Record<ObdConnectionState, { text: string; color: string }> = {
   connected: { text: 'Connected', color: colors.green },
   disconnected: { text: 'Not connected', color: colors.textSecondary },
   error: { text: 'Link lost', color: colors.red },
-  scanning: { text: 'Scanning…', color: colors.amber },
-  connecting: { text: 'Connecting…', color: colors.amber },
-  initializing: { text: 'Talking to the ECU…', color: colors.amber },
+  scanning: { text: 'Scanning…', color: colors.cyan },
+  connecting: { text: 'Connecting…', color: colors.cyan },
+  initializing: { text: 'Talking to the ECU…', color: colors.cyan },
 };
-const TRANSPORTS = { classic: 'Bluetooth Classic', ble: 'Bluetooth LE', simulator: 'Demo mode' };
+const TRANSPORTS = { classic: 'Bluetooth Classic', ble: 'Bluetooth LE', simulator: 'Simulated telemetry' };
 const CHECKS = [
   ['bluetoothEnabled', 'Bluetooth on'], ['bluetoothScan', 'Bluetooth scan'],
   ['bluetoothConnect', 'Bluetooth connect'], ['locationFine', 'Precise location'],
@@ -51,12 +50,16 @@ function DeviceList({ devices, busy, pending, onSelect }: {
 
 type ConnectionProps = Pick<AppContextValue,
   'settings' | 'updateSettings' | 'obdState' | 'obdDevice' | 'ecuInfo' | 'autoConnectStatus' |
-  'requestBluetoothPermissions' | 'connectDevice' | 'connectSimulator' | 'disconnectObd'
-> & { voltage: number | null };
+  'requestBluetoothPermissions' | 'connectDevice' | 'disconnectObd'
+> & {
+  voltage: number | null;
+  /** A demo ride must not turn into a real one halfway, or the other way round. */
+  rideActive: boolean;
+};
 
 export const ConnectionSection = memo(function ConnectionSection({
   settings, updateSettings, obdState, obdDevice, ecuInfo, autoConnectStatus, voltage,
-  requestBluetoothPermissions, connectDevice, connectSimulator, disconnectObd,
+  requestBluetoothPermissions, connectDevice, disconnectObd, rideActive,
 }: ConnectionProps) {
   const [permissions, setPermissions] = useState<PermissionStatusReport | null>(null);
   const [paired, setPaired] = useState<BluetoothDeviceInfo[]>([]);
@@ -138,18 +141,17 @@ export const ConnectionSection = memo(function ConnectionSection({
     }
   };
 
-  const connect = async (device?: BluetoothDeviceInfo) => {
-    setPending(device?.id ?? 'simulator');
+  const connect = async (device: BluetoothDeviceInfo) => {
+    setPending(device.id);
     try {
       if (scanning) await obdManager.stopScan();
-      if (device) await connectDevice(device);
-      else await connectSimulator();
+      await connectDevice(device);
     } catch (error) {
-      const hint = device ? 'Check the ignition, adapter power and Bluetooth pairing.' : 'Please try demo mode again.';
+      const hint = 'Check the ignition, adapter power and Bluetooth pairing.';
       Alert.alert('Could not connect', error instanceof Error ? `${hint}\n\n${error.message}` : hint);
     } finally {
       setPending(null);
-      if (device) void refresh();
+      void refresh();
     }
   };
 
@@ -176,14 +178,14 @@ export const ConnectionSection = memo(function ConnectionSection({
     ? settings.lastDeviceName : null;
 
   return (
-    <Section title="Bike connection">
+    <Section title="Scrambler 400X">
       <View style={styles.block}>
         <View style={styles.hero}>
           <View style={styles.emblem}>
-            {changing || scanning ? <ActivityIndicator color={color} /> : <ObdPlugIcon size={28} color={color} />}
+            {changing || scanning ? <ActivityIndicator color={color} /> : <ScramblerIcon size={32} color={color} strokeWidth={1.5} />}
           </View>
           <View style={styles.flex}>
-            <Text style={[styles.status, { color }]} accessibilityLiveRegion="polite">{text}</Text>
+            <Text style={[styles.status, { color }]} accessibilityLiveRegion="polite">{demo ? 'Demo running' : text}</Text>
             <Text style={styles.body} numberOfLines={2}>
               {obdDevice ? `${obdDevice.name} · ${TRANSPORTS[obdDevice.transport]}`
                 : 'Pick your adapter below with the ignition on'}
@@ -197,22 +199,17 @@ export const ConnectionSection = memo(function ConnectionSection({
           </View>
         ))}
         {connected && (
-          <ActionButton label="Disconnect" onPress={() => void disconnect()} disabled={busy}
+          <ActionButton label="Disconnect" onPress={() => void disconnect()} disabled={busy || (demo && rideActive)}
             busy={pending === 'disconnect'} />
         )}
       </View>
 
-      <ToggleRow label="Auto-connect when bike turns on" value={settings.autoReconnect}
+      <ToggleRow label="Auto-connect" value={settings.autoReconnect}
         detail={settings.autoReconnect
-          ? autoConnectStatus ?? (remembered ? `Remembers ${remembered}` : 'Connect an adapter once and it is remembered')
-          : 'Off. Connect from this screen each time.'}
-        detailColor={settings.autoReconnect && autoConnectStatus ? colors.amber : undefined}
+          ? autoConnectStatus ?? (remembered ? `Reconnects to ${remembered} when the ignition turns on` : 'Connect an adapter once and it is remembered')
+          : 'Off. Connect here before each ride.'}
+        detailColor={settings.autoReconnect && autoConnectStatus ? colors.accent : undefined}
         onChange={autoReconnect => saveSettings(updateSettings, { autoReconnect })} />
-
-      <ToggleRow label="Virtual Scrambler 400X"
-        detail={connected && !demo ? 'Disconnect the adapter to use demo mode' : 'Demo mode with a simulated ride'}
-        value={demo || pending === 'simulator'} disabled={busy || (connected && !demo)}
-        onChange={on => void (on ? connect() : disconnect())} />
 
       {!connected && (
         <View style={styles.block}>
@@ -228,7 +225,7 @@ export const ConnectionSection = memo(function ConnectionSection({
           ) : (
             <Text style={styles.body}>
               {isAvailable ? 'None yet. Pair a Classic adapter in Android settings, or scan for BLE.'
-                : 'Bluetooth needs the Android build. The virtual bike works anywhere.'}
+                : 'Bluetooth needs the Android build. The simulator under Advanced works anywhere.'}
             </Text>
           )}
           {nearby !== null && (
@@ -254,8 +251,6 @@ export const ConnectionSection = memo(function ConnectionSection({
           )}
         </SettingRow>
       )}
-
-      <Disclosure label="Handshake log"><HandshakeLog /></Disclosure>
     </Section>
   );
 });
@@ -267,7 +262,7 @@ const styles = StyleSheet.create({
   hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
   emblem: {
     width: 56, height: 56, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: colors.fill,
+    backgroundColor: colors.surfaceElevated,
   },
   status: heading,
   body,

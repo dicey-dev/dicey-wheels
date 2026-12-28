@@ -196,6 +196,9 @@ export class ObdManager {
       this.elm = elm;
       this.ecu = ecu;
       this.ecuChanges.emit(ecu);
+      // The handshake is complete. Publish the ignition edge before the first PID batch.
+      this.snapshot = buildSnapshot({}, device, ecu);
+      this.snapshots.emit(this.snapshot);
       this.setState('connected');
       this.log('info', `Connected to ${device.name} • ${ecu.supportedPids.length} PIDs`);
       this.pollGroups = tiers(ecu.supportedPids);

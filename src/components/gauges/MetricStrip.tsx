@@ -42,13 +42,13 @@ export const MetricStrip: React.FC<MetricStripProps> = ({
                 {label}
               </Text>
               <Text
-                style={[styles.value, size === 'lg' && styles.valueLg, color ? { color } : null]}
+                style={[styles.value, size === 'lg' && styles.valueLg, color ? { color } : null, value === '—' && styles.missing]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 maxFontSizeMultiplier={1.2}
               >
                 {value}
-                {unit ? <Text style={styles.unit}> {unit}</Text> : null}
+                {unit && value !== '—' ? <Text style={styles.unit}> {unit}</Text> : null}
               </Text>
             </View>
           ))}
@@ -76,5 +76,6 @@ const styles = StyleSheet.create({
   label: labelText,
   value: { ...numeral, fontSize: 17 },
   valueLg: { fontSize: 22 },
+  missing: { color: colors.textMuted },
   unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
 });

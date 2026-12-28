@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { colors, spacing } from '@/theme/colors';
+import { StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { GRAVITY_MS2 } from '@/config/bikeProfile';
+import { colors, radii, spacing } from '@/theme/colors';
 import { label as labelText, numeral } from '@/theme/typography';
 
 export interface TelemetryCardProps {
@@ -9,31 +10,48 @@ export interface TelemetryCardProps {
   unit?: string;
   subtitle?: string;
   accentColor?: string;
-  warning?: boolean;
+  /** Tints value, bar and subtitle; the subtitle must say what is wrong. */
+  alertColor?: string;
   progress?: number | null; // 0..1
+  /** Stands on its own card instead of inside a group. */
+  boxed?: boolean;
+  style?: StyleProp<ViewStyle>;
+  children?: React.ReactNode;
 }
 
-/** One reading. Borderless on purpose: the surrounding group supplies the card. */
+/** One reading. Borderless inside a group, or `boxed` as a headline tile. */
 export const TelemetryCard: React.FC<TelemetryCardProps> = ({
   label,
   value,
   unit,
   subtitle,
   accentColor = colors.accent,
-  warning = false,
+  alertColor,
   progress = null,
+  boxed = false,
+  style,
+  children,
 }) => (
-  <View style={styles.tile} accessible accessibilityLabel={`${label} ${value} ${unit ?? ''}`}>
+  <View
+    style={[styles.tile, boxed && styles.boxed, boxed && alertColor ? { borderColor: alertColor } : null, style]}
+    accessible
+    accessibilityLabel={[label, value, value === '—' ? 'no reading' : unit, subtitle].filter(Boolean).join(' ')}
+  >
     <Text style={styles.label} numberOfLines={1}>
       {label}
     </Text>
     <Text
-      style={[styles.value, warning && styles.warning, value === '—' && styles.missing]}
+      style={[
+        styles.value,
+        boxed && styles.valueBoxed,
+        alertColor ? { color: alertColor } : null,
+        value === '—' && styles.missing,
+      ]}
       numberOfLines={1}
       adjustsFontSizeToFit
     >
       {value}
-      {unit ? <Text style={styles.unit}> {unit}</Text> : null}
+      {unit && value !== '—' ? <Text style={styles.unit}> {unit}</Text> : null}
     </Text>
     {progress !== null && (
       <View style={styles.track}>
@@ -42,14 +60,15 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
             styles.fill,
             {
               width: `${Math.max(0, Math.min(100, progress * 100))}%`,
-              backgroundColor: warning ? colors.red : accentColor,
+              backgroundColor: alertColor ?? accentColor,
             },
           ]}
         />
       </View>
     )}
+    {children}
     {subtitle ? (
-      <Text style={[styles.subtitle, warning && styles.warning]} numberOfLines={1}>
+      <Text style={[styles.subtitle, alertColor ? { color: alertColor } : null]} numberOfLines={1}>
         {subtitle}
       </Text>
     ) : null}
@@ -57,29 +76,36 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
 );
 
 export interface GForceBarProps {
-  accelMs2: number;
+  /** Longitudinal only, from successive OBD speeds. Null while OBD speed is unknown. */
+  accelMs2: number | null;
   maxAccelMs2?: number;
   maxDecelMs2?: number;
   maxScaleMs2?: number;
 }
 
-const toG = (ms2: number) => ms2 / 9.80665;
+const toG = (ms2: number) => ms2 / GRAVITY_MS2;
 
 /** Braking fills left, acceleration fills right; ride peaks sit under each end. */
 export const GForceBar: React.FC<GForceBarProps> = ({
   accelMs2,
   maxAccelMs2 = 0,
   maxDecelMs2 = 0,
-  maxScaleMs2 = 10,
+  maxScaleMs2 = 8,
 }) => {
-  const share = Math.min(1, Math.abs(accelMs2) / maxScaleMs2) * 50;
-  const accelerating = accelMs2 >= 0;
-  const g = toG(accelMs2);
+  const value = accelMs2 ?? 0;
+  const share = Math.min(1, Math.abs(value) / maxScaleMs2) * 50;
+  const accelerating = value >= 0;
+  const text =
+    accelMs2 === null ? '—' : `${accelerating ? '+' : '−'}${Math.abs(toG(value)).toFixed(2)}`;
   return (
     <View
       style={styles.g}
       accessible
-      accessibilityLabel={`${accelerating ? 'Acceleration' : 'Braking'} ${Math.abs(g).toFixed(2)} G`}
+      accessibilityLabel={
+        accelMs2 === null
+          ? 'Acceleration unavailable'
+          : `${accelerating ? 'Acceleration' : 'Braking'} ${Math.abs(toG(value)).toFixed(2)} G`
+      }
     >
       <View style={styles.gTrack}>
         <View
@@ -94,14 +120,16 @@ export const GForceBar: React.FC<GForceBarProps> = ({
       </View>
       <View style={styles.gLabels}>
         <Text style={styles.gSide} numberOfLines={1}>
-          Brake{maxDecelMs2 > 0 ? ` ${toG(maxDecelMs2).toFixed(2)}` : ''}
+          Brake
+          {maxDecelMs2 > 0 ? <Text style={styles.gPeak}>  max {toG(maxDecelMs2).toFixed(2)}</Text> : null}
         </Text>
-        <Text style={styles.gValue}>
-          {accelerating ? '+' : '−'}
-          {Math.abs(g).toFixed(2)} <Text style={styles.unit}>G</Text>
+        <Text style={[styles.gValue, accelMs2 === null && styles.missing]}>
+          {text}
+          {accelMs2 === null ? null : <Text style={styles.unit}> G</Text>}
         </Text>
         <Text style={[styles.gSide, styles.gRight]} numberOfLines={1}>
-          {maxAccelMs2 > 0 ? `${toG(maxAccelMs2).toFixed(2)} ` : ''}Accel
+          {maxAccelMs2 > 0 ? <Text style={styles.gPeak}>max {toG(maxAccelMs2).toFixed(2)}  </Text> : null}
+          Accel
         </Text>
       </View>
     </View>
@@ -110,27 +138,30 @@ export const GForceBar: React.FC<GForceBarProps> = ({
 
 const styles = StyleSheet.create({
   tile: { flex: 1, minWidth: 0, gap: 3 },
+  boxed: {
+    gap: spacing.xs,
+    padding: spacing.lg,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
   label: labelText,
   value: { ...numeral, fontSize: 20 },
+  valueBoxed: { fontSize: 30, letterSpacing: -0.6 },
   missing: { color: colors.textMuted },
-  warning: { color: colors.red },
-  unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
+  unit: { color: colors.textMuted, fontSize: 13, fontWeight: '600', letterSpacing: 0 },
   track: {
-    height: 3,
+    height: 4,
     borderRadius: 2,
     marginTop: spacing.xs,
     backgroundColor: colors.surfaceHighlight,
     overflow: 'hidden',
   },
   fill: { height: '100%', borderRadius: 2 },
-  subtitle: { color: colors.textMuted, fontSize: 11 },
+  subtitle: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
   g: { gap: spacing.sm },
-  gTrack: {
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.surfaceHighlight,
-    overflow: 'hidden',
-  },
+  gTrack: { height: 8, borderRadius: 4, backgroundColor: colors.surfaceHighlight, overflow: 'hidden' },
   gFill: { position: 'absolute', top: 0, bottom: 0 },
   gCenter: {
     position: 'absolute',
@@ -142,7 +173,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.text,
   },
   gLabels: { flexDirection: 'row', alignItems: 'center' },
-  gSide: { ...labelText, flex: 1 },
+  gSide: { flex: 1, color: colors.textSecondary, fontSize: 12, fontWeight: '600' },
+  gPeak: { color: colors.textMuted, fontVariant: ['tabular-nums'] },
   gRight: { textAlign: 'right' },
-  gValue: { ...numeral, fontSize: 15 },
+  gValue: { ...numeral, fontSize: 18 },
 });

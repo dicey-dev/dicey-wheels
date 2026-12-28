@@ -35,7 +35,7 @@ export const SCRAMBLER_400X_PROFILE: BikeProfile = {
 };
 
 export const DEFAULT_CALIBRATION_OFFSETS: CalibrationOffsets = {
-  speedSource: 'auto',
+  speedSource: 'obd',
   speedScalePct: 0,
   speedOffsetKmh: 0,
   rpmOffset: 0,

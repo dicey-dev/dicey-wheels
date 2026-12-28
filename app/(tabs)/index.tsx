@@ -16,24 +16,29 @@ import { MetricStrip } from '@/components/gauges/MetricStrip';
 import { ScramblerTachometer } from '@/components/gauges/ScramblerTachometer';
 import { GForceBar } from '@/components/gauges/TelemetryCard';
 import { FloatHudIcon } from '@/components/icons/DiceyIcons';
-import { HeartRateChip, LiveStatusBar } from '@/components/live/LiveStatusBar';
+import { BottomSheet } from '@/components/live/BottomSheet';
+import { LiveStatusBar } from '@/components/live/LiveStatusBar';
+import { ALL_METRICS, MetricPicker } from '@/components/live/MetricPicker';
 import { RideCockpitStrip } from '@/components/live/RideCockpitStrip';
-import { PendingAction, RideDock } from '@/components/live/RideDock';
+import { BikeNotice, PendingAction, RideDock } from '@/components/live/RideDock';
 import {
+  ActionButton,
+  BATTERY_WARNING_V,
   COOLANT_WARNING_C,
   errorText,
-  formatLean,
   formatNumber,
+  isObdBusy,
+  liveAccelMs2,
+  liveRpm,
   liveSpeedKmh,
   resultHaptic,
   SegmentedControl,
   SegmentOption,
-  tachShiftRpm,
+  shiftLightRpm,
   tapHaptic,
-  useSimulatorLauncher,
 } from '@/components/live/shared';
+import { useFloatingHud } from '@/components/live/useFloatingHud';
 import { FullScreenMapModal } from '@/components/map/FullScreenMapModal';
-import { getMetricLegend } from '@/components/map/heatmapUtils';
 import { RideMapOverlay } from '@/components/map/RideMapOverlay';
 import {
   convertDistance,
@@ -42,10 +47,11 @@ import {
   distanceUnitLabel,
   formatDuration,
   speedUnitLabel,
+  tempUnitLabel,
 } from '@/config/bikeProfile';
 import { useAppState } from '@/state/AppContext';
 import { colors, radii, spacing } from '@/theme/colors';
-import { HeatmapMetric, MapStyleId, UnitSystem } from '@/types';
+import { HeatmapMetric, MapStyleId } from '@/types';
 
 type RecordView = 'map' | 'cockpit';
 
@@ -53,16 +59,6 @@ const VIEWS: ReadonlyArray<SegmentOption<RecordView>> = [
   { value: 'map', label: 'Map' },
   { value: 'cockpit', label: 'Cockpit' },
 ];
-
-const METRIC_LABELS: Record<HeatmapMetric, string> = {
-  speed: 'Speed',
-  accel: 'Accel',
-  rpm: 'RPM',
-  throttle: 'Throttle',
-  lean: 'Lean',
-  coolant: 'Coolant',
-};
-const QUICK_METRICS: HeatmapMetric[] = ['speed', 'accel', 'rpm'];
 
 // App state changes several times a second (every ECU reply); these only redraw on new values.
 const Tachometer = React.memo(ScramblerTachometer);
@@ -77,13 +73,11 @@ export default function RecordRideScreen() {
     settings,
     updateSettings,
     obdState,
+    obdDevice,
     obdSnapshot,
-    connectSimulator,
+    autoConnectActive,
     overlaySupported,
-    overlayPermissionGranted,
-    overlayVisible,
-    toggleOverlay,
-    requestOverlayPermission,
+    gpsSample,
     liveSample,
     requestLocationPermission,
     recorderState,
@@ -93,21 +87,32 @@ export default function RecordRideScreen() {
     startRide,
     pauseRide,
     resumeRide,
+    stayPaused,
     stopRide,
     discardActiveRide,
     markRideHighlight,
     rideHighlightsCount,
+    watchState,
+    heartRateBpm,
+    hrvRrMs,
+    hasRrData,
   } = useAppState();
   const units = settings.unitSystem;
+  const hud = useFloatingHud();
 
   const [view, setView] = useState<RecordView>('map');
   const [metric, setMetric] = useState<HeatmapMetric>('speed');
   const [fullMapOpen, setFullMapOpen] = useState(false);
+  const [sheet, setSheet] = useState<'finish' | 'noBike' | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const pendingRef = useRef(false);
-  const { launching, launch } = useSimulatorLauncher(connectSimulator);
+  const closeSheet = useCallback(() => setSheet(null), []);
 
-  const openGarage = useCallback(() => router.push('/garage'), [router]);
+  const openBikeSetup = useCallback(
+    () => router.navigate({ pathname: '/garage', params: { section: 'bike', at: String(Date.now()) } }),
+    [router]
+  );
 
   /** Runs one ride action at a time so a double tap cannot start or stop twice. */
   const runAction = async (action: PendingAction, task: () => Promise<void>) => {
@@ -122,26 +127,31 @@ export default function RecordRideScreen() {
     }
   };
 
-  const handleStart = () =>
+  const bikeConnected = obdState === 'connected';
+  const demo = bikeConnected && obdDevice?.transport === 'simulator';
+
+  const start = () =>
     runAction('start', async () => {
       tapHaptic(Haptics.ImpactFeedbackStyle.Heavy);
       try {
-        if (obdState !== 'connected' && !(await requestLocationPermission())) {
+        // With a bike connected GPS is optional. Without one it is all there is to record.
+        if (!bikeConnected && !(await requestLocationPermission())) {
           resultHaptic(false);
           Alert.alert(
             'Nothing to record yet',
-            'Allow location or connect an OBD adapter so the ride has data.',
+            'Allow location or connect the bike so the ride has data.',
             [
               { text: 'Cancel', style: 'cancel' },
               {
                 text: 'Location settings',
                 onPress: () => void Linking.openSettings().catch(() => {}),
               },
-              { text: 'Connect OBD', onPress: openGarage },
+              { text: 'Connect bike', onPress: openBikeSetup },
             ]
           );
           return;
         }
+        setSaveFailed(false);
         await startRide();
         resultHaptic(true);
       } catch (error) {
@@ -150,38 +160,39 @@ export default function RecordRideScreen() {
       }
     });
 
+  const handleStart = () => {
+    if (bikeConnected) void start();
+    else {
+      tapHaptic();
+      setSheet('noBike');
+    }
+  };
+
   const finishRide = () =>
     runAction('stop', async () => {
       try {
         const saved = await stopRide();
+        setSaveFailed(false);
         resultHaptic(true);
+        if (hud.visible) hud.toggle();
         if (saved) router.push(`/ride/${saved.id}`);
       } catch (error) {
         // The recorder pauses itself and keeps the samples when a save fails; match that here.
+        console.warn('[Record] Ride save failed', error);
         pauseRide();
+        setSaveFailed(true);
         resultHaptic(false);
-        Alert.alert(
-          'Ride not saved yet',
-          `Your ride is paused and still in memory. Tap Stop & Save to try again.\n\n${errorText(error)}`
-        );
       }
     });
 
-  const handleStop = () => {
+  const handleFinish = () => {
     tapHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    // A manual pause is already a deliberate step. An automatic one is just a red light, so ask.
-    if (pauseReason === 'manual') {
-      void finishRide();
-      return;
-    }
-    Alert.alert('Finish this ride?', 'Recording stops and the ride is saved.', [
-      { text: 'Keep riding', style: 'cancel' },
-      { text: 'Stop & save', onPress: () => void finishRide() },
-    ]);
+    // A paused ride has already stopped deliberately; only a running one needs a second look.
+    if (recorderState === 'recording') setSheet('finish');
+    else void finishRide();
   };
 
   const handleDiscard = () => {
-    tapHaptic();
     Alert.alert('Discard this ride?', 'The recorded route and telemetry are deleted for good.', [
       { text: 'Keep ride', style: 'cancel' },
       {
@@ -204,6 +215,11 @@ export default function RecordRideScreen() {
     pauseRide();
   };
 
+  const handleStayPaused = () => {
+    tapHaptic(Haptics.ImpactFeedbackStyle.Medium);
+    stayPaused();
+  };
+
   const handleResume = () => {
     tapHaptic(Haptics.ImpactFeedbackStyle.Heavy);
     resumeRide();
@@ -214,26 +230,6 @@ export default function RecordRideScreen() {
     markRideHighlight();
   };
 
-  const handleFloatHud = async () => {
-    tapHaptic();
-    if (!overlayPermissionGranted && !overlayVisible) {
-      Alert.alert(
-        'Float the HUD over other apps',
-        'Android needs you to allow Dicey Wheels to draw over other apps. Turn it on, come back and tap again.',
-        [
-          { text: 'Not now', style: 'cancel' },
-          { text: 'Allow', onPress: () => void requestOverlayPermission().catch(() => {}) },
-        ]
-      );
-      return;
-    }
-    try {
-      await toggleOverlay();
-    } catch (error) {
-      Alert.alert('Floating HUD is not available', errorText(error));
-    }
-  };
-
   const handleMapStyle = useCallback(
     (mapStyle: MapStyleId) => void updateSettings({ mapStyle }).catch(() => {}),
     [updateSettings]
@@ -241,20 +237,61 @@ export default function RecordRideScreen() {
   const expandMap = useCallback(() => setFullMapOpen(true), []);
 
   const idle = recorderState === 'idle';
+  const recording = recorderState === 'recording';
   const mapSamples = useMemo(() => {
     if (activeRideSamples.length > 0) return activeRideSamples;
     return liveSample ? [liveSample] : [];
   }, [activeRideSamples, liveSample]);
 
-  const speedKmh = liveSpeedKmh(obdSnapshot, liveSample, settings.calibration.speedSource);
-  // Recorded stats update once a second; the headline speed must never read above TOP. Movement
-  // while paused is not part of the ride, so it does not count.
+  const speedKmh = liveSpeedKmh(obdSnapshot);
+  const rpm = liveRpm(obdSnapshot);
+  const accelMs2 = liveAccelMs2(obdSnapshot, liveSample);
+  // Recorded stats update once a second; the headline speed must never read above the top speed.
+  // Movement while paused is not part of the ride, so it does not count.
+  const recordedTop = stats.hasObdData ? stats.topSpeedKmh : null;
   const topSpeedKmh =
-    recorderState === 'recording' ? Math.max(stats.topSpeedKmh, speedKmh) : stats.topSpeedKmh;
-  const gear = liveSample?.gear ?? null;
-  const coolantC = obdSnapshot.coolantTempC;
-  const hot = coolantC !== null && coolantC >= COOLANT_WARNING_C;
-  const speed = (kmh: number) => formatNumber(convertSpeed(kmh, units));
+    recording && speedKmh !== null ? Math.max(recordedTop ?? 0, speedKmh) : recordedTop;
+
+  const watchConnected = watchState === 'connected';
+  const rideHasHr = stats.avgHeartRateBpm != null;
+  const rideHasRr = hasRrData || stats.hasRrData === true;
+  const unavailable = useMemo<Partial<Record<HeatmapMetric, string>>>(
+    () => ({
+      ...(watchConnected || rideHasHr ? {} : { hr: 'Connect your watch in Garage' }),
+      ...(rideHasRr
+        ? {}
+        : { hrv: watchConnected ? 'Your watch app sends BPM only' : 'Needs a watch app that sends RR intervals' }),
+    }),
+    [watchConnected, rideHasHr, rideHasRr]
+  );
+  const availableMetrics = useMemo(
+    () => ALL_METRICS.filter((option) => unavailable[option] === undefined),
+    [unavailable]
+  );
+
+  const bikeNotice: BikeNotice = demo
+    ? { kind: 'demo', text: 'Demo telemetry from the Virtual Scrambler' }
+    : bikeConnected
+      ? { kind: 'ready', text: 'Bike connected' }
+      : isObdBusy(obdState)
+        ? { kind: 'busy', text: 'Connecting to bike…' }
+        : {
+            kind: 'missing',
+            text: autoConnectActive
+              ? 'Waiting for bike. Speed and RPM need it.'
+              : 'Speed and RPM need the bike connected',
+          };
+  const recordingNote = demo
+    ? 'Demo'
+    : !bikeConnected
+      ? 'Route only, no bike data'
+      : gpsSample === null
+        ? 'Without route'
+        : null;
+
+  const { coolantTempC, batteryVoltage, throttlePct } = obdSnapshot;
+  const hot = coolantTempC !== null && coolantTempC >= COOLANT_WARNING_C;
+  const lowBattery = batteryVoltage !== null && batteryVoltage < BATTERY_WARNING_V;
 
   const viewSwitch = (
     <SegmentedControl options={VIEWS} value={view} onChange={setView} style={styles.viewSwitch} />
@@ -263,21 +300,27 @@ export default function RecordRideScreen() {
   return (
     <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
       <View style={styles.topBar}>
-        <LiveStatusBar showHeartRate={view === 'map'}>
+        <LiveStatusBar>
           {overlaySupported && (
             <Pressable
-              onPress={() => void handleFloatHud()}
+              onPress={hud.toggle}
               hitSlop={6}
               accessibilityRole="switch"
               accessibilityLabel="Float HUD over other apps"
-              accessibilityState={{ checked: overlayVisible }}
+              accessibilityState={{ checked: hud.visible }}
               style={({ pressed }) => [
                 styles.hudButton,
-                overlayVisible && styles.hudButtonOn,
+                hud.visible && styles.hudButtonOn,
                 pressed && styles.pressed,
               ]}
             >
-              <FloatHudIcon size={20} color={overlayVisible ? colors.textInverse : colors.text} />
+              <FloatHudIcon size={16} color={hud.visible ? colors.primaryText : colors.accent} />
+              <Text
+                style={[styles.hudText, hud.visible && styles.hudTextOn]}
+                maxFontSizeMultiplier={1.15}
+              >
+                HUD
+              </Text>
             </Pressable>
           )}
         </LiveStatusBar>
@@ -299,13 +342,14 @@ export default function RecordRideScreen() {
               showLegend={false}
             />
             <View style={styles.mapSwitch}>{viewSwitch}</View>
-            {!idle && <MapMetricPicker metric={metric} units={units} onChange={setMetric} />}
+            <View style={styles.metricPicker}>
+              <MetricPicker metric={metric} units={units} onChange={setMetric} unavailable={unavailable} />
+            </View>
           </View>
           <RideCockpitStrip
             speedKmh={speedKmh}
-            rpm={obdSnapshot.rpm}
-            gear={gear}
-            accelG={liveSample?.accelG ?? 0}
+            rpm={rpm}
+            accelMs2={accelMs2}
             durationMs={stats.durationMs}
             distanceKm={stats.distanceKm}
             topSpeedKmh={topSpeedKmh}
@@ -318,51 +362,59 @@ export default function RecordRideScreen() {
           contentContainerStyle={styles.cockpitContent}
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.cockpitTop}>
-            {viewSwitch}
-            <HeartRateChip />
-          </View>
+          {viewSwitch}
           <View style={styles.dial}>
             <Tachometer
-              rpm={obdSnapshot.rpm}
+              rpm={rpm}
               speedKmh={speedKmh}
-              gear={gear}
-              throttlePct={obdSnapshot.throttlePct}
+              throttlePct={bikeConnected ? throttlePct : null}
               redlineRpm={settings.bikeProfile.redlineRpm}
-              shiftLightRpm={tachShiftRpm(settings)}
+              redZoneRpm={settings.bikeProfile.shiftLightRpm}
+              shiftLightRpm={shiftLightRpm(settings)}
               units={units}
-              size={Math.min(width - spacing.lg * 4, Math.max(200, Math.min(280, height - 568)))}
+              size={Math.min(width - spacing.lg * 3, Math.max(210, Math.min(320, height - 612)))}
             />
           </View>
           <GForce
-            accelMs2={liveSample?.accelMs2 ?? 0}
+            accelMs2={accelMs2}
             maxAccelMs2={stats.maxAccelMs2}
             maxDecelMs2={stats.maxDecelMs2}
           />
           <MetricStrip
-            columns={2}
-            size="lg"
+            columns={3}
             style={styles.panel}
             metrics={[
-              { label: 'Duration', value: formatDuration(stats.durationMs) },
+              {
+                label: hot ? 'Running hot' : 'Coolant',
+                value: formatNumber(
+                  bikeConnected && coolantTempC !== null ? convertTemp(coolantTempC, units) : null
+                ),
+                unit: tempUnitLabel(units),
+                color: hot ? colors.red : undefined,
+              },
+              {
+                label: lowBattery ? 'Low battery' : 'Battery',
+                value: formatNumber(bikeConnected ? batteryVoltage : null, 1),
+                unit: 'V',
+                color: lowBattery ? colors.amber : undefined,
+              },
+              { label: 'Throttle', value: formatNumber(bikeConnected ? throttlePct : null), unit: '%' },
+              ...(watchConnected
+                ? [
+                    { label: '♥ HR', value: formatNumber(heartRateBpm), unit: 'bpm', color: colors.hr },
+                    { label: 'RR', value: formatNumber(hrvRrMs), unit: 'ms' },
+                  ]
+                : []),
+              { label: 'Time', value: formatDuration(stats.durationMs) },
               {
                 label: 'Distance',
-                value: formatNumber(convertDistance(stats.distanceKm, units), 2),
+                value: formatNumber(convertDistance(stats.distanceKm, units), 1),
                 unit: distanceUnitLabel(units),
               },
               {
-                label: 'Avg / Top',
-                value: `${speed(stats.avgSpeedKmh)} / ${speed(topSpeedKmh)}`,
+                label: 'Top speed',
+                value: formatNumber(topSpeedKmh === null ? null : convertSpeed(topSpeedKmh, units)),
                 unit: speedUnitLabel(units),
-              },
-              {
-                label: hot ? 'Running hot / Lean' : 'Coolant / Lean',
-                value: `${
-                  coolantC === null
-                    ? '—'
-                    : `${formatNumber(convertTemp(coolantC, units))}°`
-                } / ${formatLean(liveSample?.leanAngleDeg).replace(' ', '')}`,
-                color: hot ? colors.red : undefined,
               },
             ]}
           />
@@ -374,16 +426,63 @@ export default function RecordRideScreen() {
         recorderState={recorderState}
         pauseReason={pauseReason}
         pending={pending}
+        saveFailed={saveFailed}
         highlights={rideHighlightsCount}
-        onSimulate={obdState === 'disconnected' || obdState === 'error' ? launch : null}
-        simulating={launching}
-        onStart={() => void handleStart()}
+        bike={bikeNotice}
+        recordingNote={recordingNote}
+        onOpenBike={openBikeSetup}
+        onStart={handleStart}
         onPause={handlePause}
         onResume={handleResume}
+        onStayPaused={handleStayPaused}
         onHighlight={handleHighlight}
-        onStop={handleStop}
+        onFinish={handleFinish}
+        onKeepRide={() => setSaveFailed(false)}
         onDiscard={handleDiscard}
       />
+
+      <BottomSheet
+        visible={sheet === 'finish'}
+        onClose={closeSheet}
+        title="Finish this ride?"
+        subtitle={`${formatDuration(stats.durationMs)} · ${formatNumber(convertDistance(stats.distanceKm, units), 1)} ${distanceUnitLabel(units)}. Recording stops and the ride is saved.`}
+      >
+        <ActionButton
+          label="Finish & save"
+          variant="primary"
+          size="lg"
+          onPress={() => {
+            closeSheet();
+            void finishRide();
+          }}
+        />
+        <ActionButton label="Keep riding" size="lg" onPress={closeSheet} />
+      </BottomSheet>
+
+      <BottomSheet
+        visible={sheet === 'noBike'}
+        onClose={closeSheet}
+        title="Bike not connected"
+        subtitle="Route only saves your path and elevation. Speed, RPM and acceleration stay empty until the bike connects."
+      >
+        <ActionButton
+          label="Connect bike"
+          variant="primary"
+          size="lg"
+          onPress={() => {
+            closeSheet();
+            openBikeSetup();
+          }}
+        />
+        <ActionButton
+          label="Record route only"
+          size="lg"
+          onPress={() => {
+            closeSheet();
+            void start();
+          }}
+        />
+      </BottomSheet>
 
       <FullScreenMapModal
         visible={fullMapOpen}
@@ -392,141 +491,73 @@ export default function RecordRideScreen() {
         samples={mapSamples}
         metric={metric}
         onChangeMetric={setMetric}
+        availableMetrics={availableMetrics}
         units={units}
         mapStyle={settings.mapStyle}
         onChangeMapStyle={handleMapStyle}
         followLatest
         liveHud={{
           speedKmh,
-          rpm: obdSnapshot.rpm,
-          gear,
+          rpm,
+          heartRateBpm: watchConnected ? heartRateBpm : null,
           distanceKm: stats.distanceKm,
           durationMs: stats.durationMs,
-          recording: recorderState === 'recording',
+          recording,
           autoPaused: pauseReason === 'auto',
+          manualPaused: pauseReason === 'manual',
+          highlightCount: rideHighlightsCount,
+          onPauseResume: recording ? handlePause : handleResume,
+          onMarkHighlight: handleHighlight,
         }}
       />
     </SafeAreaView>
   );
 }
 
-/** Route colouring and its key, tucked into the map's bottom-left corner. */
-const MapMetricPicker = React.memo(function MapMetricPicker({
-  metric,
-  units,
-  onChange,
-}: {
-  metric: HeatmapMetric;
-  units: UnitSystem;
-  onChange: (metric: HeatmapMetric) => void;
-}) {
-  // The full-screen map offers more metrics; keep whichever one was picked there visible here.
-  const options = QUICK_METRICS.includes(metric) ? QUICK_METRICS : [...QUICK_METRICS, metric];
-  return (
-    <View style={styles.metricPicker}>
-      <View style={styles.legend} pointerEvents="none">
-        {getMetricLegend(metric, units).stops.map((stop) => (
-          <View key={stop.label} style={styles.legendStop}>
-            <View style={[styles.legendDot, { backgroundColor: stop.color }]} />
-            <Text style={styles.legendText} maxFontSizeMultiplier={1.1}>
-              {stop.label}
-            </Text>
-          </View>
-        ))}
-      </View>
-      <View style={styles.metricRow}>
-        {options.map((option) => {
-          const selected = option === metric;
-          return (
-            <Pressable
-              key={option}
-              onPress={() => {
-                tapHaptic();
-                onChange(option);
-              }}
-              hitSlop={{ top: 6, bottom: 6 }}
-              accessibilityRole="radio"
-              accessibilityLabel={`Colour route by ${METRIC_LABELS[option]}`}
-              accessibilityState={{ checked: selected }}
-              style={[styles.metricChip, selected && styles.metricChipOn]}
-            >
-              <Text
-                style={[styles.metricText, selected && styles.metricTextOn]}
-                maxFontSizeMultiplier={1.1}
-              >
-                {METRIC_LABELS[option]}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-    </View>
-  );
-});
-
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   topBar: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   hudButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 11,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
     backgroundColor: colors.surface,
   },
-  hudButtonOn: { backgroundColor: colors.accent },
+  hudButtonOn: {
+    borderColor: colors.accentBright,
+    backgroundColor: colors.accent,
+    shadowColor: colors.accent,
+    shadowOpacity: 0.9,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 10,
+  },
+  hudText: { color: colors.accent, fontSize: 12, fontWeight: '800' },
+  hudTextOn: { color: colors.primaryText },
   pressed: { opacity: 0.7 },
   viewSwitch: { width: 176 },
   map: { flex: 1, minHeight: 220 },
-  mapSwitch: { position: 'absolute', top: 8, left: spacing.md },
-  metricPicker: {
-    position: 'absolute',
-    left: spacing.md,
-    bottom: 24,
-    gap: spacing.sm,
-    alignItems: 'flex-start',
-  },
-  legend: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-    backgroundColor: colors.scrim,
-  },
-  legendStop: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  legendDot: { width: 7, height: 7, borderRadius: 4 },
-  legendText: { color: colors.text, fontSize: 11, fontVariant: ['tabular-nums'] },
-  metricRow: {
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: radii.pill,
-    backgroundColor: colors.scrim,
-  },
-  metricChip: {
-    minHeight: 32,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-  },
-  metricChipOn: { backgroundColor: colors.surfaceHighlight },
-  metricText: { color: colors.textSecondary, fontSize: 12, fontWeight: '600' },
-  metricTextOn: { color: colors.accentBright, fontWeight: '700' },
+  mapSwitch: { position: 'absolute', top: 10, left: spacing.md },
+  metricPicker: { position: 'absolute', left: spacing.md, bottom: 24, alignItems: 'flex-start' },
   cockpit: { flex: 1 },
   cockpitContent: {
     flexGrow: 1,
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
-    paddingTop: spacing.xs,
-    gap: spacing.lg,
-  },
-  cockpitTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginLeft: -spacing.xs,
+    paddingTop: 10,
+    gap: spacing.md,
   },
   dial: { alignItems: 'center' },
-  panel: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.lg },
+  panel: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+  },
 });

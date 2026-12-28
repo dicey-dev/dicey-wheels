@@ -1,5 +1,6 @@
 import type { RideDetail, TelemetrySample } from '@/types';
 import { GRAVITY_MS2, SCRAMBLER_400X_PROFILE } from '@/config/bikeProfile';
+import { SimulatedWatch } from '@/obd/simulator';
 import { expectedRpmForGear } from '@/telemetry/gearEstimator';
 import { computeBearingDeg, haversineDistanceKm } from '@/telemetry/kinematics';
 import { buildRoutePreview, computeRideStats } from '@/telemetry/rideStats';
@@ -264,7 +265,7 @@ function buildSamples(): TelemetrySample[] {
 
   let gear = 0;
   let distanceKm = 0;
-  let heartRate = 104;
+  const watch = new SimulatedWatch();
   let heat = 0;
   let oilHeat = 0;
   let fuelUsedL = 0;
@@ -288,7 +289,6 @@ function buildSamples(): TelemetrySample[] {
     const grade =
       (altitudeAt(Math.min(1, progress + 0.002)) - altitudeAt(Math.max(0, progress - 0.002))) /
       (routeLengthM * 0.004);
-    const lateralG = (speed * speed * point.curvature) / GRAVITY_MS2;
 
     // Engine: force needed for acceleration, gradient and drag relative to what is available.
     const required = accelMs2 + GRAVITY_MS2 * grade + 0.12 + 0.0011 * speed * speed;
@@ -323,11 +323,17 @@ function buildSamples(): TelemetrySample[] {
     }
     previousFix = point;
 
-    const effort = speedKmh * 0.29 + 31 * Math.abs(lateralG) + 16 * progress + 4 * demand;
-    heartRate += (104 + effort + 2 * Math.sin(sec / 9) - heartRate) / 6;
+    // The chai stop adds five minutes of wall time without stretching the active timeline.
+    const segmentIndex = distanceM >= STOPS[1].atM ? 1 : 0;
+    const timestamp = SAMPLE_STARTED_AT + sec * 1000 + segmentIndex * 300_000;
+    const { bpm, rrIntervalsMs } = watch.read(timestamp, speedKmh, rpm, throttlePct);
+    const previous = samples[samples.length - 1];
+    const acceleration = previous && previous.segmentIndex === segmentIndex
+      ? (Math.round(speedKmh) - previous.speedKmh) / 3.6 : 0;
     samples.push({
       rideId: SAMPLE_RIDE_ID,
-      timestamp: SAMPLE_STARTED_AT + sec * 1000,
+      timestamp,
+      segmentIndex,
       elapsedMs: sec * 1000,
       latitude: round(point.latitude, 7),
       longitude: round(point.longitude, 7),
@@ -337,11 +343,11 @@ function buildSamples(): TelemetrySample[] {
         computeBearingDeg(behind.latitude, behind.longitude, ahead.latitude, ahead.longitude),
         1
       ),
-      speedKmh: round(speedKmh, 1),
+      speedKmh: Math.round(speedKmh),
       obdSpeedKmh: Math.round(speedKmh),
       gpsSpeedKmh: round(moving ? Math.max(0, speedKmh + 0.7 * noise()) : 0, 1),
       rpm: Math.round(rpm + (moving ? 25 : 40) * noise()),
-      gear,
+      gear: null,
       throttlePct: round(throttlePct, 1),
       engineLoadPct: round(loadPct + 1.5 * noise(), 1),
       coolantTempC: Math.round(coolantTempC),
@@ -355,13 +361,15 @@ function buildSamples(): TelemetrySample[] {
       ),
       fuelLevelPct: round(78 - (fuelUsedL / profile.fuelTankLiters) * 100, 1),
       fuelRateLph: round(fuelRateLph, 2),
-      accelMs2: round(accelMs2, 2),
-      accelG: round(accelMs2 / GRAVITY_MS2, 3),
-      lateralG: round(lateralG, 3),
-      leanAngleDeg: round((Math.atan(lateralG) * 180) / Math.PI, 1),
+      accelMs2: acceleration,
+      accelG: acceleration / GRAVITY_MS2,
+      lateralG: 0,
+      leanAngleDeg: 0,
       distanceKm: round(distanceKm, 4),
-      heartRateBpm: Math.round(clamp(heartRate, 104, 152)),
-      ...((sec === Math.floor(count * 0.32) || sec === Math.floor(count * 0.86)) ? { isHighlight: true } : {}),
+      heartRateBpm: bpm,
+      rrIntervalsMs,
+      hrvRrMs: rrIntervalsMs[rrIntervalsMs.length - 1] ?? null,
+      ...([0.12, 0.58, 0.86].some(f => sec === Math.floor(count * f)) ? { isHighlight: true } : {}),
       extraPids: {
         STFT: round(2.4 * noise(), 1),
         LTFT: round(1.6 + 0.3 * noise(), 1),
@@ -381,6 +389,11 @@ function buildSamples(): TelemetrySample[] {
 /** A ready-made ride so the map, charts and stats have something to show on first launch. */
 export function generateSampleNandiHillsRide(): RideDetail {
   const samples = buildSamples();
+  const restart = samples.find(sample => sample.segmentIndex === 1)!;
+  const pauseEvents = [{
+    reason: 'auto' as const, startedAt: restart.timestamp - 300_000,
+    elapsedMs: restart.elapsedMs, resumedAt: restart.timestamp,
+  }];
   return {
     id: SAMPLE_RIDE_ID,
     title: 'Nandi Hills Dawn Run',
@@ -392,7 +405,7 @@ export function generateSampleNandiHillsRide(): RideDetail {
     bikeName: SCRAMBLER_400X_PROFILE.name,
     isDemo: true,
     isSample: true,
-    stats: computeRideStats(samples),
+    stats: computeRideStats(samples, { pauseEvents }),
     routePreview: buildRoutePreview(samples),
     samples,
   };

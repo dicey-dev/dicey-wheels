@@ -1,9 +1,20 @@
 import type { PeakEvent, RideStats, TelemetrySample } from '@/types';
 import { GRAVITY_MS2 } from '@/config/bikeProfile';
-import { computeElevationGainLoss, detectBestSprints, haversineDistanceKm } from './kinematics';
-import { estimateRideCalories, isHeartRate } from './watchMetrics';
+import { computeElevationGainLoss, detectBestSprints } from './kinematics';
+import { isRrInterval, isHeartRate } from './watchMetrics';
 
-export const MOVING_SPEED_KMH = 2.5;
+export const MOVING_SPEED_KMH = 1;
+
+/** Stored with the summary JSON so an unfinished pause also survives a normal save. */
+export interface RidePause {
+  reason: 'manual' | 'auto';
+  startedAt: number;
+  elapsedMs: number;
+  resumedAt: number | null;
+  stayedPausedAt?: number;
+}
+
+export type RecordedStats = RideStats & { estimatedCalories: null; pauseEvents?: RidePause[] };
 
 /** Sample columns that originate from an ECU parameter (or the adapter's voltage reading). */
 const OBD_FIELDS = [
@@ -37,7 +48,11 @@ export function hasValidPosition(
   );
 }
 
-export function createEmptyRideStats(): RideStats {
+export function hasMeasuredObdSpeed(stats: RideStats): boolean {
+  return stats.hasObdSpeed === true;
+}
+
+export function createEmptyRideStats(): RecordedStats {
   return {
     distanceKm: 0,
     durationMs: 0,
@@ -73,6 +88,12 @@ export function createEmptyRideStats(): RideStats {
     discoveredPidCount: 0,
     avgHeartRateBpm: null,
     maxHeartRateBpm: null,
+    maxHrEvent: null,
+    avgRrMs: null,
+    minRrMs: null,
+    maxRrMs: null,
+    hasRrData: false,
+    estimatedCalories: null,
     caloriesKcal: null,
     highlightCount: 0,
   };
@@ -107,46 +128,20 @@ function toPeakEvent(sample: TelemetrySample, value: number): PeakEvent {
     longitude: sample.longitude,
     speedKmh: sample.speedKmh,
     rpm: sample.rpm,
-    gear: sample.gear,
+    gear: null,
   };
 }
 
-/**
- * Prefers the cumulative distance recorded live. Data without it (e.g. imported tracks) falls
- * back to the GPS path, then to integrating speed.
- */
-function computeDistanceKm(samples: TelemetrySample[]): number {
-  const recorded = samples[samples.length - 1].distanceKm - samples[0].distanceKm;
-  if (recorded > 0) return recorded;
-
-  let gpsKm = 0;
-  let speedKm = 0;
-  let lastFix: { latitude: number; longitude: number } | null = null;
-  for (let i = 0; i < samples.length; i++) {
-    const sample = samples[i];
-    if (hasValidPosition(sample)) {
-      if (lastFix && sample.speedKmh >= MOVING_SPEED_KMH) {
-        gpsKm += haversineDistanceKm(
-          lastFix.latitude,
-          lastFix.longitude,
-          sample.latitude,
-          sample.longitude
-        );
-      }
-      lastFix = { latitude: sample.latitude, longitude: sample.longitude };
-    }
-    if (i > 0) {
-      const hours = Math.max(0, sample.elapsedMs - samples[i - 1].elapsedMs) / 3_600_000;
-      speedKm += ((sample.speedKmh + samples[i - 1].speedKmh) / 2) * hours;
-    }
-  }
-  return gpsKm > 0 ? gpsKm : speedKm;
-}
-
-export function computeRideStats(samples: TelemetrySample[], riderWeightKg = 75): RideStats {
+export function computeRideStats(
+  samples: TelemetrySample[],
+  { activeDurationMs = 0, pauseEvents = [] }: { activeDurationMs?: number; pauseEvents?: RidePause[] } = {}
+): RecordedStats {
   const stats = createEmptyRideStats();
+  stats.durationMs = activeDurationMs;
+  if (pauseEvents.length) stats.pauseEvents = pauseEvents.map(event => ({ ...event }));
   if (samples.length === 0) return stats;
 
+  const rr = new Aggregate();
   const heartRate = new Aggregate();
   let highlights = 0;
   const rpm = new Aggregate();
@@ -158,32 +153,49 @@ export function computeRideStats(samples: TelemetrySample[], riderWeightKg = 75)
   const altitude = new Aggregate();
   const seenParameters = new Set<string>();
 
-  let previous: TelemetrySample | null = null;
+  let elapsed = 0;
+  let wasMoving = false;
+  let segment = 0;
   for (const sample of samples) {
-    if (previous) {
-      const dtMs = Math.max(0, sample.elapsedMs - previous.elapsedMs);
-      if ((sample.speedKmh + previous.speedKmh) / 2 >= MOVING_SPEED_KMH) {
-        stats.movingTimeMs += dtMs;
-      }
+    // A disconnect can fall between two heartbeats. Attribute the remaining fraction
+    // of the old segment to its last measured speed, never to the speed after resume.
+    const newSegment = (sample.segmentIndex ?? 0) !== segment;
+    if (newSegment) {
+      const pausedAt = pauseEvents[segment]?.elapsedMs ?? elapsed;
+      if (wasMoving) stats.movingTimeMs += Math.max(0, pausedAt - elapsed);
+      segment = sample.segmentIndex ?? 0;
+      elapsed = pauseEvents[segment - 1]?.elapsedMs ?? pausedAt;
     }
-    previous = sample;
+    wasMoving = sample.obdSpeedKmh !== null && sample.speedKmh >= MOVING_SPEED_KMH;
+    if (wasMoving) {
+      stats.movingTimeMs += Math.max(0, sample.elapsedMs - elapsed);
+    }
+    elapsed = sample.elapsedMs;
 
-    if (sample.speedKmh > stats.topSpeedKmh) {
+    if (sample.obdSpeedKmh !== null && sample.speedKmh > stats.topSpeedKmh) {
       stats.topSpeedKmh = sample.speedKmh;
       stats.topSpeedEvent = toPeakEvent(sample, sample.speedKmh);
     }
-    if (sample.accelMs2 > stats.maxAccelMs2) {
+    if (!newSegment && sample.obdSpeedKmh !== null && sample.accelMs2 > stats.maxAccelMs2) {
       stats.maxAccelMs2 = sample.accelMs2;
       stats.maxAccelEvent = toPeakEvent(sample, sample.accelMs2);
     }
-    if (-sample.accelMs2 > stats.maxDecelMs2) {
+    if (!newSegment && sample.obdSpeedKmh !== null && -sample.accelMs2 > stats.maxDecelMs2) {
       stats.maxDecelMs2 = -sample.accelMs2;
       stats.maxDecelEvent = toPeakEvent(sample, -sample.accelMs2);
     }
-    stats.maxLeanLeftDeg = Math.max(stats.maxLeanLeftDeg, -sample.leanAngleDeg);
-    stats.maxLeanRightDeg = Math.max(stats.maxLeanRightDeg, sample.leanAngleDeg);
-
-    if (isHeartRate(sample.heartRateBpm)) heartRate.add(sample.heartRateBpm);
+    if (isHeartRate(sample.heartRateBpm)) {
+      if (heartRate.max === null || sample.heartRateBpm > heartRate.max) {
+        stats.maxHrEvent = toPeakEvent(sample, sample.heartRateBpm);
+      }
+      heartRate.add(sample.heartRateBpm);
+    }
+    // The scalar is the last beat of the array, never an additional beat.
+    if (sample.rrIntervalsMs?.length) {
+      for (const ms of sample.rrIntervalsMs) if (isRrInterval(ms)) rr.add(ms);
+    } else if (isRrInterval(sample.hrvRrMs)) {
+      rr.add(sample.hrvRrMs);
+    }
     if (sample.isHighlight === true) highlights++;
     rpm.add(sample.rpm);
     throttle.add(sample.throttlePct);
@@ -197,14 +209,21 @@ export function computeRideStats(samples: TelemetrySample[], riderWeightKg = 75)
       if (sample[field] !== null) seenParameters.add(field);
     }
     if (sample.extraPids) {
-      for (const key of Object.keys(sample.extraPids)) seenParameters.add(`extra:${key}`);
+      for (const key of Object.keys(sample.extraPids)) {
+        if (!key.startsWith('raw.') && !key.startsWith('offset.')) seenParameters.add(`extra:${key}`);
+      }
     }
   }
 
-  stats.distanceKm = computeDistanceKm(samples);
-  stats.durationMs = Math.max(0, samples[samples.length - 1].elapsedMs - samples[0].elapsedMs);
+  stats.hasObdData = seenParameters.size > 0;
+  stats.hasObdSpeed = seenParameters.has('obdSpeedKmh');
+  stats.distanceKm = samples[samples.length - 1].distanceKm;
+  stats.durationMs = Math.max(activeDurationMs, elapsed);
+  if (wasMoving) {
+    stats.movingTimeMs += Math.max(0, (pauseEvents[segment]?.elapsedMs ?? stats.durationMs) - elapsed);
+  }
   stats.avgSpeedKmh =
-    stats.durationMs > 0 ? stats.distanceKm / (stats.durationMs / 3_600_000) : 0;
+    seenParameters.has('obdSpeedKmh') && stats.durationMs > 0 ? stats.distanceKm / (stats.durationMs / 3_600_000) : 0;
   stats.movingAvgSpeedKmh =
     stats.movingTimeMs > 0 ? stats.distanceKm / (stats.movingTimeMs / 3_600_000) : 0;
   stats.maxAccelG = stats.maxAccelMs2 / GRAVITY_MS2;
@@ -212,9 +231,10 @@ export function computeRideStats(samples: TelemetrySample[], riderWeightKg = 75)
   stats.highlightCount = highlights;
   stats.avgHeartRateBpm = heartRate.mean;
   stats.maxHeartRateBpm = heartRate.max;
-  if (stats.avgHeartRateBpm !== null) {
-    stats.caloriesKcal = estimateRideCalories(stats.avgHeartRateBpm, stats.durationMs, riderWeightKg);
-  }
+  stats.avgRrMs = rr.mean;
+  stats.minRrMs = rr.min;
+  stats.maxRrMs = rr.max;
+  stats.hasRrData = rr.min !== null;
   stats.maxRpm = rpm.max;
   stats.avgRpm = rpm.mean;
   stats.maxThrottlePct = throttle.max;
@@ -227,7 +247,6 @@ export function computeRideStats(samples: TelemetrySample[], riderWeightKg = 75)
   stats.maxAltitudeM = altitude.max;
   stats.sampleCount = samples.length;
   stats.discoveredPidCount = seenParameters.size;
-  stats.hasObdData = seenParameters.size > 0;
 
   return { ...stats, ...computeElevationGainLoss(samples), ...detectBestSprints(samples) };
 }

@@ -46,9 +46,20 @@ describe('generateGpx', () => {
     expect(gpx).toContain('xmlns="http://www.topografix.com/GPX/1/1"');
     expect(gpx.match(/<trkpt /g)).toHaveLength(5);
     expect(gpx).toContain('<time>2025-11-16T00:35:00.000Z</time>');
-    for (const tag of ['rpm', 'gear', 'throttle', 'accel', 'lean', 'coolant']) {
+    for (const tag of ['rpm', 'throttle', 'accel', 'coolant', 'hr']) {
       expect(gpx.match(new RegExp(`<dw:${tag}>-?[\\d.]+</dw:${tag}>`, 'g'))).toHaveLength(5);
     }
+  });
+
+  it('splits pauses and exports measured beats, including multiple RR fields per point', () => {
+    const gpx = generateGpx(base);
+    expect(gpx.match(/<trkseg>/g)).toHaveLength(2);
+    expect(gpx.match(/<\/trkseg>/g)).toHaveLength(2);
+    expect(gpx.match(/<dw:rr_ms>/g)).toHaveLength(base.samples.flatMap(s => s.rrIntervalsMs).length);
+    expect(gpx.match(/<dw:highlight>/g)).toHaveLength(3);
+    expect(gpx).not.toMatch(/dw:(gear|lean|calories)/);
+    const noBike = { ...base.samples[0], obdSpeedKmh: null, hrvRrMs: null, rrIntervalsMs: [] };
+    expect(generateGpx(ride({ samples: [noBike] }))).not.toMatch(/dw:(speed|accel|rr_ms)/);
   });
 
   it('escapes text and strips characters XML forbids', () => {
@@ -76,11 +87,15 @@ describe('generateCsv', () => {
     const lines = generateCsv(ride()).trimEnd().split('\n');
     const header = lines[0].split(',');
     expect(lines).toHaveLength(6);
-    const { rideId: _rideId, extraPids, ...core } = base.samples[0];
-    const extras = Object.keys(extraPids ?? {}).sort();
-    expect(new Set(header)).toEqual(
-      new Set(['time', ...Object.keys(core), 'heartRateBpm', 'isHighlight', ...extras])
-    );
+    const extras = Object.keys(base.samples[0].extraPids ?? {}).sort();
+    expect(header).toEqual(expect.arrayContaining([
+      'time', 'timestamp', 'elapsed_ms', 'speed_kmh', 'obd_speed_kmh', 'gps_speed_kmh',
+      'segment_index', 'heart_rate_bpm', 'hrv_rr_ms', 'rr_intervals_ms', 'is_highlight',
+    ]));
+    expect(header).not.toContain('gear');
+    expect(header).not.toContain('lateral_g');
+    expect(header).not.toContain('lean_angle_deg');
+    expect(lines[2].split(',')[header.indexOf('rr_intervals_ms')]).toBe(base.samples[1].rrIntervalsMs!.join('|'));
     expect(header.slice(-extras.length)).toEqual(extras);
     for (const line of lines) expect(line.split(',')).toHaveLength(header.length);
     expect(lines[1].split(',')[header.indexOf('rpm')]).toBe(String(base.samples[0].rpm));
@@ -98,8 +113,17 @@ describe('generateCsv', () => {
 });
 
 describe('generateJson', () => {
-  it('round-trips the ride', () => {
-    expect(JSON.parse(generateJson(ride()))).toEqual(ride());
+  it('retains direct measurements and peak context without deprecated fields', () => {
+    const json = generateJson(base);
+    const saved = JSON.parse(json);
+    expect(saved.samples[0]).toMatchObject({ segmentIndex: 0, hrvRrMs: base.samples[0].hrvRrMs,
+      rrIntervalsMs: base.samples[0].rrIntervalsMs });
+    expect(saved.samples.at(-1).segmentIndex).toBe(1);
+    expect(saved.pauseEvents[0].reason).toBe('auto');
+    expect(saved.pauseEvents[0].resumedAt - saved.pauseEvents[0].startedAt).toBe(300_000);
+    expect(saved.stats).toMatchObject({ hasRrData: true, avgRrMs: base.stats.avgRrMs,
+      minRrMs: base.stats.minRrMs, maxRrMs: base.stats.maxRrMs, maxHrEvent: { value: base.stats.maxHeartRateBpm } });
+    expect(json).not.toMatch(/"(gear|leanAngleDeg|lateralG|maxLeanLeftDeg|maxLeanRightDeg|caloriesKcal|estimatedCalories)"/);
   });
 });
 
@@ -115,6 +139,12 @@ describe('exportAndShareRide', () => {
     expect(uri).toBe(`file:///cache/nandi-hills-dawn-run-2025-11-16.${format}`);
     expect(mockWrite).toHaveBeenCalledWith(uri, generate(ride()));
     expect(mockShare).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType }));
+  });
+
+  it('prevents sharing an empty GPX without blocking other formats', async () => {
+    await expect(exportAndShareRide(ride({ samples: [] }), 'gpx')).rejects.toThrow('No route');
+    expect(mockWrite).not.toHaveBeenCalled();
+    await expect(exportAndShareRide(ride({ samples: [] }), 'csv')).resolves.toContain('.csv');
   });
 
   it('rejects when sharing is unavailable', async () => {

@@ -37,8 +37,11 @@ class ObdBluetoothModule : Module() {
   private val watch = WatchHeartRateClient(
     onFound = { sendEvent("onWatchFound", it) },
     onState = { state, message -> sendEvent("onWatchState", mapOf("state" to state, "message" to message)) },
-    onHeartRate = { bpm ->
-      sendEvent("onHeartRate", mapOf("bpm" to bpm, "timestamp" to System.currentTimeMillis().toDouble()))
+    onHeartRate = { packet, timestamp ->
+      sendEvent("onWatchHeartRate", mapOf(
+        "bpm" to packet.bpm, "timestamp" to timestamp.toDouble(),
+        "rrIntervalsMs" to packet.rrIntervalsMs, "latestRrMs" to packet.latestRrMs
+      ))
     },
     onBattery = { sendEvent("onWatchBattery", mapOf("pct" to it)) }
   )
@@ -67,8 +70,8 @@ class ObdBluetoothModule : Module() {
     Name("ObdBluetooth")
     Events(
       "onDeviceFound", "onConnectionState", "onLog", "onBackgroundLocation", "onRideTick", "onObdPollTick",
-      "onBluetoothStateChanged", "onBluetoothDeviceOnline", "onOverlayClosed",
-      "onWatchFound", "onWatchState", "onHeartRate", "onWatchBattery", "onWatchRideAction"
+      "onBluetoothStateChanged", "onBluetoothDeviceOnline", "onOverlayClosed", "onOverlayHighlight",
+      "onWatchFound", "onWatchState", "onWatchHeartRate", "onWatchBattery", "onWatchRideAction"
     )
 
     OnCreate {
@@ -85,6 +88,7 @@ class ObdBluetoothModule : Module() {
         sendEvent("onObdPollTick", event)
         if (tick) sendEvent("onRideTick", event)
       }
+      TelemetryOverlayService.onHighlightCallback = { sendEvent("onOverlayHighlight", emptyMap<String, Any>()) }
       TelemetryOverlayService.onClosedCallback = { sendEvent("onOverlayClosed", emptyMap<String, Any>()) }
     }
 
@@ -122,7 +126,9 @@ class ObdBluetoothModule : Module() {
     }
 
     AsyncFunction("startRideService") { title: String, subtitle: String ->
-      RideRecordingService.onWatchActionCallback = { sendEvent("onWatchRideAction", mapOf("action" to it)) }
+      RideRecordingService.onWatchActionCallback = { action, state ->
+        sendEvent("onWatchRideAction", mapOf("action" to action, "state" to state))
+      }
       RideRecordingService.onLocationCallback = { sample ->
         sendEvent("onBackgroundLocation", sample)
       }
@@ -145,18 +151,9 @@ class ObdBluetoothModule : Module() {
       Unit
     }
 
-    AsyncFunction("updateRideNotification") { title: String, subtitle: String, paused: Boolean, watchMirror: Boolean ->
-      if (RideRecordingService.onTickCallback != null) {
-        context.startService(Intent(context, RideRecordingService::class.java).apply {
-          action = RideRecordingService.ACTION_UPDATE
-          putExtra(RideRecordingService.EXTRA_TITLE, title)
-          putExtra(RideRecordingService.EXTRA_SUBTITLE, subtitle)
-          putExtra(RideRecordingService.EXTRA_PAUSED, paused)
-          putExtra(RideRecordingService.EXTRA_WATCH_MIRROR, watchMirror)
-        })
-      }
-      Unit
-    }
+    AsyncFunction("updateRideNotification") { title: String, subtitle: String, state: String, watchMirror: Boolean ->
+      RideRecordingService.update(title, subtitle, state, watchMirror)
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stopRideService") {
       RideRecordingService.onWatchActionCallback = null
@@ -274,6 +271,7 @@ class ObdBluetoothModule : Module() {
     OnDestroy {
       main.post { watch.disconnect() }
       TelemetryOverlayService.onPulseCallback = null
+      TelemetryOverlayService.onHighlightCallback = null
       TelemetryOverlayService.onClosedCallback = null
       receiverContext?.let { ctx ->
         runCatching { ctx.unregisterReceiver(bluetoothReceiver) }

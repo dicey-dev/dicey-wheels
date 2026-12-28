@@ -1,33 +1,37 @@
 import React, { useCallback, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AllPidsView } from '@/components/live/AllPidsView';
-import { CockpitView } from '@/components/live/CockpitView';
 import { DiagnosticsView } from '@/components/live/DiagnosticsView';
 import { LiveStatusBar } from '@/components/live/LiveStatusBar';
+import { OverviewView } from '@/components/live/OverviewView';
 import { RiderCard } from '@/components/live/RiderCard';
 import {
-  ConnectPrompt,
+  Collapsible,
   SegmentedControl,
   SegmentOption,
-  useSimulatorLauncher,
+  WaitingForBike,
 } from '@/components/live/shared';
 import { useDtcDiagnostics } from '@/components/live/useDtcDiagnostics';
 import { useAppState } from '@/state/AppContext';
 import { colors, spacing } from '@/theme/colors';
 
-type LiveTab = 'cockpit' | 'pids' | 'diagnostics';
+type LiveTab = 'overview' | 'pids' | 'diagnostics';
 
 const TABS: ReadonlyArray<SegmentOption<LiveTab>> = [
-  { value: 'cockpit', label: 'Cockpit' },
+  { value: 'overview', label: 'Overview' },
   { value: 'pids', label: 'All PIDs' },
   { value: 'diagnostics', label: 'Diagnostics' },
 ];
 
 // Every adapter log line updates app state; memoized views skip the updates they do not show.
-const riderCard = <RiderCard />;
-const Cockpit = React.memo(CockpitView);
+const riderGroup = (
+  <Collapsible title="Rider · Galaxy Watch">
+    <RiderCard />
+  </Collapsible>
+);
+const Overview = React.memo(OverviewView);
 const AllPids = React.memo(AllPidsView);
 
 export default function LiveBikeDataScreen() {
@@ -36,33 +40,23 @@ export default function LiveBikeDataScreen() {
     settings,
     obdState,
     autoConnectActive,
+    autoConnectStatus,
     obdSnapshot,
     ecuInfo,
     obdLogs,
-    liveSample,
-    activeRideStats,
     watchState,
-    connectSimulator,
     sendRawObdCommand,
     readDtcs,
     clearDtcs,
   } = useAppState();
-  const [tab, setTab] = useState<LiveTab>('cockpit');
-  const { launching, launch } = useSimulatorLauncher(connectSimulator);
+  const [tab, setTab] = useState<LiveTab>('overview');
 
   const connected = obdState === 'connected';
   // Held here so results survive switching between the three views.
   const dtc = useDtcDiagnostics({ connected, readDtcs, clearDtcs });
-  const openGarage = useCallback(() => router.push('/garage'), [router]);
-
-  const prompt = connected ? null : (
-    <ConnectPrompt
-      state={obdState}
-      reconnecting={autoConnectActive}
-      launching={launching}
-      onConnect={openGarage}
-      onSimulate={launch}
-    />
+  const openGarage = useCallback(
+    () => router.navigate({ pathname: '/garage', params: { section: 'bike', at: String(Date.now()) } }),
+    [router]
   );
 
   return (
@@ -72,28 +66,29 @@ export default function LiveBikeDataScreen() {
         <SegmentedControl options={TABS} value={tab} onChange={setTab} />
       </View>
       <View style={styles.body}>
-        {tab === 'cockpit' && (
-          <Cockpit
-            snapshot={obdSnapshot}
-            liveSample={liveSample}
-            stats={activeRideStats}
-            settings={settings}
-            header={prompt}
-            rider={watchState === 'connected' ? riderCard : null}
-          />
-        )}
-        {tab === 'pids' && (
-          <AllPids snapshot={obdSnapshot} ecuInfo={ecuInfo} emptyState={prompt} />
-        )}
-        {tab === 'diagnostics' && (
+        {!connected ? (
+          <ScrollView contentContainerStyle={styles.waiting}>
+            <WaitingForBike
+              state={obdState}
+              autoConnectStatus={autoConnectActive ? autoConnectStatus : null}
+              rememberedName={
+                settings.lastDeviceTransport === 'simulator' ? null : settings.lastDeviceName
+              }
+              onConnect={openGarage}
+            />
+            {tab === 'overview' && watchState === 'connected' ? riderGroup : null}
+          </ScrollView>
+        ) : tab === 'overview' ? (
+          <Overview snapshot={obdSnapshot} ecuInfo={ecuInfo} settings={settings} rider={riderGroup} />
+        ) : tab === 'pids' ? (
+          <AllPids snapshot={obdSnapshot} ecuInfo={ecuInfo} />
+        ) : (
           <DiagnosticsView
-            connected={connected}
             ecuInfo={ecuInfo}
             batteryVoltage={obdSnapshot.batteryVoltage}
             dtc={dtc}
             logs={obdLogs}
             sendRawObdCommand={sendRawObdCommand}
-            header={prompt}
           />
         )}
       </View>
@@ -110,4 +105,5 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.lg,
   },
   body: { flex: 1 },
+  waiting: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl, gap: spacing.md },
 });

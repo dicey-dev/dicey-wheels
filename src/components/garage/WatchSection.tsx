@@ -1,13 +1,20 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { ActionButton, errorText } from '@/components/live/shared';
 import { RiderCard } from '@/components/live/RiderCard';
 import type { AppContextValue } from '@/state/AppContext';
-import { spacing } from '@/theme/colors';
-import { body, label } from '@/theme/typography';
+import { colors, radii, spacing } from '@/theme/colors';
+import { body, label, numeral } from '@/theme/typography';
 import type { WatchDeviceInfo } from '@/types';
 import { DeviceRow } from './DeviceRow';
 import { saveSettings, Section, ToggleRow } from './ui';
+
+const GUIDE = [
+  'On the watch, open a Wear OS app that broadcasts heart rate over Bluetooth LE (service 0x180D), such as HR Broadcaster or Heart for Bluetooth.',
+  'Start the broadcast and keep it running while you ride.',
+  'Tap Scan watches below and pick your Galaxy Watch 7.',
+];
 
 function isWatch(device: WatchDeviceInfo) {
   return /galaxy watch|watch|wear/i.test(device.name);
@@ -72,22 +79,40 @@ export const WatchSection = memo(function WatchSection({
   };
 
   return (
-    <Section title="Galaxy Watch 7 & Wear OS">
+    <Section title="Galaxy Watch 7">
       {connected ? (
         <View style={styles.connected}>
-          <RiderCard inset />
+          <RiderCard />
           <ActionButton label="Disconnect watch" busy={pending === 'disconnect'} disabled={busy}
             onPress={() => void disconnect()} />
         </View>
       ) : (
         <View style={styles.finder}>
-          <Text style={styles.hint}>
-            {watchState === 'connecting'
-              ? 'Connecting to your watch…'
-              : watchState === 'error'
-                ? 'Watch heart-rate link dropped. Make sure a BLE Heart Rate (0x180D) broadcaster is active on your watch, then scan again.'
-                : 'Wrist controls mirror automatically to any paired Galaxy Watch 7 / Wear OS watch. For live heart rate & calories, start a BLE Heart Rate (0x180D) broadcaster on your watch (e.g. HR Broadcaster / Heart for Bluetooth on Wear OS, or Broadcast HR on Garmin/Polar) before scanning.'}
-          </Text>
+          <View style={styles.hero}>
+            <Ionicons name="heart-outline" size={24} color={colors.textSecondary} />
+            <View style={styles.flex}>
+              <Text style={styles.status} accessibilityLiveRegion="polite">
+                {watchState === 'connecting' ? 'Connecting to watch…'
+                  : watchState === 'error' ? 'Heart-rate link dropped' : 'Heart rate not connected'}
+              </Text>
+              <Text style={styles.hint}>
+                {watchState === 'error'
+                  ? 'Check that the broadcaster is still running, then scan again.'
+                  : 'The watch only streams heart rate while a broadcaster app is running on it.'}
+              </Text>
+            </View>
+          </View>
+          <View style={styles.guide}>
+            {GUIDE.map((step, index) => (
+              <View key={step} style={styles.step}>
+                <Text style={styles.marker}>{index + 1}</Text>
+                <Text style={[styles.hint, styles.flex]}>{step}</Text>
+              </View>
+            ))}
+            <Text style={styles.note}>
+              RR intervals appear when the broadcaster sends them. Many send BPM only.
+            </Text>
+          </View>
           {(scanning || discoveredWatches.length > 0) && (
             <View>
               <Text style={styles.kicker}>{scanning ? 'Searching…' : 'Nearby'}</Text>
@@ -100,19 +125,20 @@ export const WatchSection = memo(function WatchSection({
           )}
           {searched && !scanning && discoveredWatches.length === 0 && (
             <Text style={styles.hint}>
-              No BLE heart-rate watches found. Ordinary Bluetooth pairing does not advertise BLE HR (0x180D) — open a heart-rate broadcaster app on Galaxy Watch 7 (such as HR Broadcaster or Heart for Bluetooth) and scan again.
+              No heart-rate broadcast found. Bluetooth pairing alone does not send heart rate; start the
+              broadcaster on the watch and scan again.
             </Text>
           )}
-          <ActionButton label={scanning ? 'Stop scan' : 'Scan BLE watches'} busy={busy}
+          <ActionButton label={scanning ? 'Stop scan' : 'Scan watches'} busy={busy} variant={scanning ? 'secondary' : 'primary'}
             onPress={() => scanning ? void stopWatchScan().catch(() => {}) : void scan()} />
         </View>
       )}
-      <ToggleRow label="Mirror live cockpit & wrist controls"
-        detail="Speed and gear on your wrist, with pause, stop and highlight"
+      <ToggleRow label="Watch controls"
+        detail="Live ride on your wrist with pause, highlight and stop. Works without heart rate."
         value={settings.watchMirrorEnabled}
         onChange={watchMirrorEnabled => saveSettings(updateSettings, { watchMirrorEnabled })} />
       <ToggleRow label="Auto-connect watch"
-        detail={settings.lastWatchName ? `Looks for ${settings.lastWatchName}` : 'Remembers the last watch you paired'}
+        detail={settings.lastWatchName ? `Looks for ${settings.lastWatchName}` : 'Remembers the last watch you connected'}
         value={settings.autoConnectWatch}
         onChange={autoConnectWatch => saveSettings(updateSettings, { autoConnectWatch })} />
     </Section>
@@ -122,6 +148,15 @@ export const WatchSection = memo(function WatchSection({
 const styles = StyleSheet.create({
   connected: { gap: spacing.lg, paddingVertical: spacing.lg },
   finder: { gap: spacing.md, paddingVertical: spacing.lg },
+  flex: { flex: 1 },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
+  status: { color: colors.text, fontSize: 16, fontWeight: '700' },
+  guide: {
+    gap: spacing.md, padding: spacing.lg, borderRadius: radii.md, backgroundColor: colors.bg,
+  },
+  step: { flexDirection: 'row', gap: spacing.md },
+  marker: { ...numeral, color: colors.accent, fontSize: 13, lineHeight: 19, width: 12 },
+  note: { ...body, color: colors.textMuted, fontSize: 12 },
   hint: body,
   kicker: label,
 });

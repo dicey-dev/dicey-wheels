@@ -10,16 +10,19 @@ import type {
   WatchRideAction,
 } from '@/types';
 
+export type RideNotificationState = 'recording' | 'auto' | 'manual' | 'saving' | 'saved' | 'failed';
+
 type Events = {
   onBluetoothStateChanged: { enabled: boolean };
   onBluetoothDeviceOnline: { address: string; name: string | null };
+  onOverlayHighlight: Record<string, never>;
   onOverlayClosed: Record<string, never>;
   onDeviceFound: BluetoothDeviceInfo;
   onWatchFound: WatchDeviceInfo;
   onWatchState: { state: WatchConnectionState; message?: string | null };
-  onHeartRate: { bpm: number; timestamp: number };
+  onWatchHeartRate: { bpm: number; timestamp: number; rrIntervalsMs: number[]; latestRrMs: number | null };
   onWatchBattery: { pct: number };
-  onWatchRideAction: { action: WatchRideAction };
+  onWatchRideAction: { action: WatchRideAction; state: RideNotificationState };
   onConnectionState: { state: ObdConnectionState; message?: string };
   onLog: { message: string };
   onBackgroundLocation: GpsSample;
@@ -35,7 +38,7 @@ export interface ObdBluetoothModule {
   stopWatchScan(): Promise<void>;
   connectWatch(address: string): Promise<void>;
   disconnectWatch(): Promise<void>;
-  updateRideNotification(title: string, subtitle: string, paused: boolean, watchMirror: boolean): Promise<void>;
+  updateRideNotification(title: string, subtitle: string, state: RideNotificationState, watchMirror: boolean): Promise<void>;
   startScan(durationMs: number): Promise<void>;
   stopScan(): Promise<void>;
   connect(address: string, transport: 'classic' | 'ble'): Promise<void>;

@@ -1,44 +1,56 @@
 /**
- * Dicey Wheels cockpit design system.
- * Deep obsidian canvas, matte cards, hairline separators. Heritage copper marks the primary
- * action and the active state only, so it always means "this one".
+ * Dicey Wheels — Obsidian Ice Design System (v0.3.0 Alpha)
+ * Deep OLED obsidian canvas (#080A0F), cool slate surfaces (#11141C / #1A1F2B),
+ * razor-sharp glacial cyan primary (#38BDF8), emerald accel (#22C55E),
+ * coral-red braking/danger (#F43F5E), and dedicated rose Watch HR (#FB7185).
  */
 export const colors = {
   // Surfaces
-  bg: '#090B0E',
-  surface: '#12161D',
-  surfaceElevated: '#191F28',
-  surfaceHighlight: '#232B36',
-  /** Neutral control background; sits on the canvas and on cards alike. */
-  fill: 'rgba(255, 255, 255, 0.07)',
+  bg: '#080A0F',
+  surface: '#11141C',
+  surfaceElevated: '#1A1F2B',
+  surfaceHighlight: '#242B3A',
+  /** Neutral control background; sits cleanly on canvas and cards alike. */
+  fill: 'rgba(244, 246, 250, 0.06)',
   /** Controls floating over map tiles. */
-  scrim: 'rgba(12, 15, 20, 0.9)',
-  border: 'rgba(255, 255, 255, 0.08)',
-  borderSubtle: 'rgba(255, 255, 255, 0.05)',
+  scrim: 'rgba(8, 10, 15, 0.90)',
+  border: '#242B3A',
+  borderSubtle: 'rgba(255, 255, 255, 0.06)',
 
-  // Triumph Scrambler Brand Accents
-  accent: '#E87A24', // Heritage copper
-  accentBright: '#FF9442',
-  accentMuted: 'rgba(232, 122, 36, 0.14)',
-  gold: '#F5A623',
+  // Obsidian Ice Primary Accent (Glacial Electric Sky)
+  accent: '#38BDF8',
+  accentBright: '#7DD3FC',
+  accentMuted: 'rgba(56, 189, 248, 0.14)',
+  gold: '#FACC15', // Warning / auto-pause
 
-  // Telemetry Status Colors
-  green: '#2FCB6B',
-  greenMuted: 'rgba(47, 203, 107, 0.14)',
-  cyan: '#4CC2FA',
-  cyanMuted: 'rgba(76, 194, 250, 0.14)',
-  amber: '#F7AE2B',
-  amberMuted: 'rgba(247, 174, 43, 0.14)',
-  red: '#F4524D',
-  redMuted: 'rgba(244, 82, 77, 0.16)',
-  purple: '#B06BF8',
+  // Telemetry & Watch Status Colors
+  green: '#22C55E', // Connected / acceleration
+  greenMuted: 'rgba(34, 197, 94, 0.14)',
+  cyan: '#38BDF8',
+  cyanMuted: 'rgba(56, 189, 248, 0.14)',
+  amber: '#FACC15', // Warning / waiting for bike
+  amberMuted: 'rgba(250, 204, 21, 0.14)',
+  red: '#F43F5E', // Braking / redline / danger
+  redMuted: 'rgba(244, 63, 94, 0.16)',
+  hr: '#FB7185', // Dedicated Galaxy Watch 7 Heart Rate / HRV accent
+  hrMuted: 'rgba(251, 113, 133, 0.16)',
+  purple: '#818CF8',
+  magenta: '#E879F9',
 
-  // Typography. Muted text still clears 4.5:1 on cards so it survives sunlight.
-  text: '#F5F6F8',
-  textSecondary: '#A9B2BF',
-  textMuted: '#7F8998',
-  textInverse: '#090B0E',
+  // Modal backdrop
+  backdrop: 'rgba(4, 6, 10, 0.72)',
+
+  // Typography
+  text: '#F4F6FA',
+  textSecondary: '#A0AABF',
+  textMuted: '#6E7A91',
+  textInverse: '#07131C',
+  /** Text and icons on a filled primary (glacial cyan) control. */
+  primaryText: '#07131C',
 } as const;
+
+/** Vertical size of the controls a gloved rider uses while riding. */
+export const RIDE_CONTROL_HEIGHT = 64;
 
 export const spacing = {
   xs: 4,
@@ -53,8 +65,8 @@ export const spacing = {
 export const radii = {
   sm: 8,
   md: 12,
-  lg: 18,
-  xl: 24,
+  lg: 14,
+  xl: 20,
   pill: 999,
 } as const;
 

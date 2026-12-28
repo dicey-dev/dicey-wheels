@@ -13,7 +13,10 @@ import {
 
 const SAMPLE_SEEDED_KEY = 'sample_ride_seeded';
 
-type SampleColumnField = Exclude<keyof TelemetrySample, 'id' | 'rideId' | 'extraPids'>;
+type SampleColumnField = Exclude<
+  keyof TelemetrySample,
+  'id' | 'rideId' | 'extraPids' | 'rrIntervalsMs'
+>;
 
 /** Column for every scalar TelemetrySample field; the type makes a forgotten field an error. */
 const SAMPLE_COLUMNS: Record<SampleColumnField, string> = {
@@ -44,7 +47,9 @@ const SAMPLE_COLUMNS: Record<SampleColumnField, string> = {
   lateralG: 'lateral_g',
   leanAngleDeg: 'lean_angle_deg',
   distanceKm: 'distance_km',
+  segmentIndex: 'segment_index',
   heartRateBpm: 'heart_rate_bpm',
+  hrvRrMs: 'hrv_rr_ms',
   isHighlight: 'is_highlight',
 };
 
@@ -52,12 +57,13 @@ const SAMPLE_FIELDS = Object.keys(SAMPLE_COLUMNS) as SampleColumnField[];
 const INSERT_COLUMNS = [
   'ride_id',
   ...SAMPLE_FIELDS.map((field) => SAMPLE_COLUMNS[field]),
+  'rr_intervals_json',
   'extra_pids_json',
 ];
 const ROW_PLACEHOLDER = `(${INSERT_COLUMNS.map(() => '?').join(', ')})`;
 const SELECT_SAMPLES_SQL = `SELECT id, ride_id AS rideId, ${SAMPLE_FIELDS.map(
   (field) => `${SAMPLE_COLUMNS[field]} AS ${field}`
-).join(', ')}, extra_pids_json AS extraPidsJson
+).join(', ')}, rr_intervals_json AS rrIntervalsJson, extra_pids_json AS extraPidsJson
   FROM telemetry_samples WHERE ride_id = ? ORDER BY elapsed_ms, id`;
 
 /** Keeps each statement under SQLite's historical limit of 999 bound parameters. */
@@ -75,15 +81,32 @@ interface RideRow {
   is_sample: number;
   stats_json: string;
   route_preview_json: string;
+  has_obd_speed_sample?: number;
 }
+
+const SELECT_RIDES_SQL = `SELECT r.*,
+  EXISTS (
+    SELECT 1 FROM telemetry_samples s
+    WHERE s.ride_id = r.id AND s.obd_speed_kmh IS NOT NULL
+  ) AS has_obd_speed_sample
+  FROM rides r`;
 
 type SampleRow = Record<SampleColumnField, number | null> & {
   id: number;
   rideId: string;
+  rrIntervalsJson: string | null;
   extraPidsJson: string | null;
 };
 
 function toRideSummary(row: RideRow): RideSummary {
+  const parsedStats = parseJson<Partial<RideStats>>(row.stats_json, {});
+  const stats: RideStats = {
+    ...createEmptyRideStats(),
+    ...parsedStats,
+    ...(parsedStats.hasObdSpeed === undefined && row.has_obd_speed_sample !== undefined
+      ? { hasObdSpeed: row.has_obd_speed_sample === 1 }
+      : {}),
+  };
   return {
     id: row.id,
     title: row.title,
@@ -94,19 +117,29 @@ function toRideSummary(row: RideRow): RideSummary {
     bikeName: row.bike_name,
     isDemo: row.is_demo === 1,
     isSample: row.is_sample === 1,
-    stats: { ...createEmptyRideStats(), ...parseJson<Partial<RideStats>>(row.stats_json, {}) },
+    stats,
     routePreview: parseJson<Array<[number, number]>>(row.route_preview_json, []),
   };
 }
 
-function toSample({ extraPidsJson, ...columns }: SampleRow): TelemetrySample {
+function toSample({
+  rrIntervalsJson,
+  extraPidsJson,
+  ...columns
+}: SampleRow): TelemetrySample {
+  const rrIntervalsMs = parseJson<number[] | null>(rrIntervalsJson, null);
   const extraPids = parseJson<Record<string, number | string> | null>(extraPidsJson, null);
   // NOT NULL constraints in the schema guarantee the non-nullable fields.
-  const { heartRateBpm, isHighlight, ...rest } = columns;
+  const { heartRateBpm, hrvRrMs, segmentIndex, isHighlight, ...rest } = columns;
   const sample = rest as unknown as TelemetrySample;
   return {
     ...sample,
+    ...(segmentIndex !== null && segmentIndex !== undefined && segmentIndex > 0
+      ? { segmentIndex }
+      : {}),
     ...(heartRateBpm !== null && heartRateBpm !== undefined ? { heartRateBpm } : {}),
+    ...(hrvRrMs !== null && hrvRrMs !== undefined ? { hrvRrMs } : {}),
+    ...(rrIntervalsMs && rrIntervalsMs.length > 0 ? { rrIntervalsMs } : {}),
     ...(isHighlight === 1 ? { isHighlight: true } : {}),
     ...(extraPids ? { extraPids } : {}),
   };
@@ -117,9 +150,13 @@ function sampleParams(sample: TelemetrySample): SqlValue[] {
     sample.rideId,
     ...SAMPLE_FIELDS.map((field): SqlValue => {
       if (field === 'isHighlight') return sample.isHighlight ? 1 : 0;
+      if (field === 'segmentIndex') return sample.segmentIndex ?? 0;
       const val = sample[field];
       return val === undefined ? null : (val as SqlValue);
     }),
+    sample.rrIntervalsMs && sample.rrIntervalsMs.length > 0
+      ? JSON.stringify(sample.rrIntervalsMs)
+      : null,
     sample.extraPids ? JSON.stringify(sample.extraPids) : null,
   ];
 }
@@ -182,13 +219,13 @@ export class RideRepository implements RideStore {
   /** All rides, newest first. */
   async listRides(): Promise<RideSummary[]> {
     const db = await this.getExecutor();
-    const rows = await db.getAllAsync<RideRow>('SELECT * FROM rides ORDER BY started_at DESC, id');
+    const rows = await db.getAllAsync<RideRow>(`${SELECT_RIDES_SQL} ORDER BY r.started_at DESC, r.id`);
     return rows.map(toRideSummary);
   }
 
   async getRideDetail(rideId: string): Promise<RideDetail | null> {
     const db = await this.getExecutor();
-    const row = await db.getFirstAsync<RideRow>('SELECT * FROM rides WHERE id = ?', [rideId]);
+    const row = await db.getFirstAsync<RideRow>(`${SELECT_RIDES_SQL} WHERE r.id = ?`, [rideId]);
     if (!row) return null;
     return { ...toRideSummary(row), samples: await this.loadSamples(db, rideId) };
   }

@@ -1,9 +1,9 @@
-import { memo, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { memo, useMemo } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { Collapsible } from '@/components/live/shared';
 import { convertDistance, convertTemp, distanceUnitLabel, tempUnitLabel } from '@/config/bikeProfile';
 import { PID_DEFINITIONS } from '@/obd/pidRegistry';
-import { colors, radii, spacing } from '@/theme/colors';
+import { colors, spacing } from '@/theme/colors';
 import { label, numeral } from '@/theme/typography';
 import type { TelemetrySample, UnitSystem } from '@/types';
 
@@ -13,37 +13,66 @@ for (const [name, unit] of Object.entries({
   STFT: '%', LTFT: '%', 'O2 Voltage': 'V', 'Run Time': 's', 'Ambient Temp': '°C', 'Catalyst Temp': '°C',
 })) pidUnits.set(name, unit);
 
+/** Parameters with their own sample column; everything else arrives through `extraPids`. */
+const CORE = [
+  ['rpm', 'Engine RPM', 'rpm'], ['throttlePct', 'Throttle', '%'], ['engineLoadPct', 'Engine load', '%'],
+  ['coolantTempC', 'Coolant', '°C'], ['oilTempC', 'Engine oil', '°C'], ['intakeTempC', 'Intake air', '°C'],
+  ['batteryVoltage', 'Battery', 'V'], ['mapKpa', 'Manifold pressure', 'kPa'],
+  ['timingAdvanceDeg', 'Timing advance', '°'], ['fuelLevelPct', 'Fuel level', '%'],
+  ['fuelRateLph', 'Fuel rate', 'L/h'],
+] as const satisfies ReadonlyArray<readonly [keyof TelemetrySample, string, string]>;
+
 type Aggregate = { min: number; max: number; sum: number; count: number; lastText?: string };
 
 function summarize(samples: TelemetrySample[]) {
-  const result = new Map<string, Aggregate>();
-  for (const { extraPids } of samples) {
-    if (!extraPids) continue;
-    for (const [name, value] of Object.entries(extraPids)) {
-      let entry = result.get(name);
-      if (!entry) {
-        entry = { min: Infinity, max: -Infinity, sum: 0, count: 0 };
-        result.set(name, entry);
-      }
-      if (typeof value === 'string') {
-        entry.lastText = value;
-      } else if (Number.isFinite(value)) {
-        entry.min = Math.min(entry.min, value);
-        entry.max = Math.max(entry.max, value);
-        entry.sum += value;
-        entry.count++;
-      }
+  const core = new Map<string, Aggregate>();
+  const extra = new Map<string, Aggregate>();
+  const add = (into: Map<string, Aggregate>, name: string, value: number | string) => {
+    let entry = into.get(name);
+    if (!entry) {
+      entry = { min: Infinity, max: -Infinity, sum: 0, count: 0 };
+      into.set(name, entry);
+    }
+    if (typeof value === 'string') {
+      entry.lastText = value;
+    } else if (Number.isFinite(value)) {
+      entry.min = Math.min(entry.min, value);
+      entry.max = Math.max(entry.max, value);
+      entry.sum += value;
+      entry.count++;
+    }
+  };
+  for (const sample of samples) {
+    for (const [field, name] of CORE) {
+      const value = sample[field];
+      if (value !== null) add(core, name, value);
+    }
+    for (const [name, value] of Object.entries(sample.extraPids ?? {})) {
+      if (name.startsWith('raw.') || name.startsWith('offset.')) continue;
+      add(extra, name, value);
     }
   }
-  return [...result].sort(([a], [b]) => a.localeCompare(b));
+  return [
+    ...CORE.flatMap(([, name, unit]) => {
+      const entry = core.get(name);
+      return entry ? [{ name, unit: unit as string, entry }] : [];
+    }),
+    ...[...extra].sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => ({
+      name, unit: pidUnits.get(name.replace(/ \([0-9A-F]{4}\)$/, '')) ?? '', entry,
+    })),
+  ];
 }
 
-function Parameter({ name, entry, units }: { name: string; entry: Aggregate; units: UnitSystem }) {
-  const rawUnit = pidUnits.get(name.replace(/ \([0-9A-F]{4}\)$/, '')) ?? '';
+function Parameter({ name, unit: rawUnit, entry, units }: {
+  name: string;
+  unit: string;
+  entry: Aggregate;
+  units: UnitSystem;
+}) {
   const unit = rawUnit === '°C' ? tempUnitLabel(units) : rawUnit === 'km' ? distanceUnitLabel(units) : rawUnit;
   const format = (value: number) => {
     const n = rawUnit === '°C' ? convertTemp(value, units) : rawUnit === 'km' ? convertDistance(value, units) : value;
-    return String(Number(n.toFixed(3)));
+    return String(Number(n.toFixed(Math.abs(n) >= 100 ? 0 : Math.abs(n) >= 10 ? 1 : 2)));
   };
   return (
     <View style={styles.row}>
@@ -65,42 +94,28 @@ export const ParameterSummary = memo(function ParameterSummary({ samples, units 
   samples: TelemetrySample[];
   units: UnitSystem;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const rows = useMemo(() => summarize(samples), [samples]);
   if (!rows.length) return null;
 
   return (
-    <View style={styles.panel}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} style={styles.header}
-        onPress={() => setExpanded(open => !open)}>
-        <Text style={styles.title}>Extra parameters</Text>
-        <Text style={styles.count}>{rows.length}</Text>
-        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} color={colors.textMuted} size={18} />
-      </Pressable>
-      {expanded && (
-        <>
-          <View style={styles.row}>
-            <Text style={styles.name}>Parameter</Text>
-            {['Min', 'Avg', 'Max'].map(label => <Text key={label} style={styles.label}>{label}</Text>)}
-          </View>
-          {rows.map(([name, entry]) => <Parameter key={name} name={name} entry={entry} units={units} />)}
-        </>
-      )}
-    </View>
+    <Collapsible title="ECU parameters" summary={String(rows.length)}>
+      <View style={[styles.row, styles.head]}>
+        <Text style={styles.name}>Parameter</Text>
+        {['Min', 'Avg', 'Max'].map(label => <Text key={label} style={styles.label}>{label}</Text>)}
+      </View>
+      {rows.map(row => <Parameter key={row.name} {...row} units={units} />)}
+    </Collapsible>
   );
 });
 
 const styles = StyleSheet.create({
-  panel: { borderRadius: radii.lg, paddingHorizontal: spacing.lg, backgroundColor: colors.surface },
-  header: { flexDirection: 'row', gap: spacing.md, alignItems: 'center', minHeight: 56 },
-  title: { fontSize: 15, fontWeight: '600', color: colors.text, flex: 1 },
-  count: { ...numeral, color: colors.textSecondary, fontSize: 14 },
   row: {
     flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: spacing.md,
     borderTopColor: colors.border, borderTopWidth: 1,
   },
+  head: { borderTopWidth: 0, paddingTop: 0 },
   name: { flex: 1.7, color: colors.textSecondary, fontWeight: '600', fontSize: 12 },
   label: { ...label, flex: 1, textAlign: 'right' },
-  value: { ...numeral, flex: 1, textAlign: 'right', fontSize: 12 },
+  value: { ...numeral, flex: 1, textAlign: 'right', fontSize: 13 },
   status: { flex: 3, color: colors.text, textAlign: 'right', fontSize: 12 },
 });

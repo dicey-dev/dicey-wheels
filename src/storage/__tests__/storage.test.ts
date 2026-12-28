@@ -1,7 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { RideSummary, TelemetrySample } from '@/types';
 import { DEFAULT_APP_SETTINGS, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
-import { expectedRpmForGear, haversineDistanceKm, MAX_PLAUSIBLE_ACCEL_MS2, RideRecorder } from '@/telemetry';
+import { generateJson } from '@/export';
+import { WatchWindow } from '@/telemetry/watchMetrics';
+import { ObdManager } from '@/obd';
+import { haversineDistanceKm, MAX_PLAUSIBLE_ACCEL_MS2, RideRecorder } from '@/telemetry';
 import {
   generateSampleNandiHillsRide,
   initializeSchema,
@@ -58,7 +61,7 @@ function samplesFor(rideId: string, count: number): TelemetrySample[] {
   return sampleRide.samples.slice(0, count).map((s) => ({ ...s, rideId }));
 }
 
-const withoutIds = (samples: TelemetrySample[]) => samples.map(({ id: _id, ...rest }) => rest);
+const withoutIds = (samples: TelemetrySample[]) => samples.map(({ id: _id, ...rest }) => ({ ...rest, segmentIndex: rest.segmentIndex ?? 0 }));
 
 describe('RideRepository', () => {
   it('round-trips a ride with all sample fields', async () => {
@@ -118,15 +121,38 @@ describe('RideRepository', () => {
     expect(row?.n).toBe(5);
   });
 
+  it('round-trips packet timestamps, beats and exact pause times without counting a watch as OBD', async () => {
+    const recorder = new RideRecorder(rides);
+    const id = await recorder.startRide({ nowMs: 1000 });
+    const watch = new WatchWindow();
+    const packets = [
+      { bpm: 102, timestamp: 1250, rrIntervalsMs: [580, 590] },
+      { bpm: 104, timestamp: 1900, rrIntervalsMs: [578] },
+    ];
+    packets.forEach(packet => watch.push(packet));
+    recorder.recordTick(null, null, null, 2000, watch.read(2000));
+    await recorder.pauseRide(2200);
+    recorder.resumeRide(9200);
+    recorder.recordTick(null, null, null, 10_000, watch.read(10_000));
+    await recorder.stopRide(undefined, 10_000);
+    const detail = await rides.getRideDetail(id);
+    const saved = JSON.parse(generateJson(detail!));
+    expect(saved.stats).toMatchObject({ hasObdData: false, hasRrData: true, durationMs: 2000 });
+    expect(saved.samples[0]).toMatchObject({ watchMeasurements: packets, hrvRrMs: 578, rrIntervalsMs: [580, 590, 578] });
+    expect(saved.samples[1]).toMatchObject({ segmentIndex: 1, hrvRrMs: null, rrIntervalsMs: [] });
+    expect(saved.pauseEvents).toEqual([{ reason: 'manual', startedAt: 2200, elapsedMs: 1200, resumedAt: 9200 }]);
+  });
+
   it('recovers a ride interrupted by a crash', async () => {
     const recorder = new RideRecorder(rides);
     const id = await recorder.startRide({ nowMs: 1_760_000_000_000 });
+    const snapshot = new ObdManager().getSnapshot();
     for (let i = 0; i < 12; i++) {
       const timestamp = 1_760_000_000_000 + i * 1000;
       recorder.recordTick(
-        null,
+        { ...snapshot, connected: true, transport: 'ble', speedKmh: 40, timestamp },
         {
-          latitude: 13.36 + i * 1e-4, longitude: 77.69, altitudeM: 900, speedKmh: 40,
+          latitude: 13.36 + i * 1e-4, longitude: 77.69, altitudeM: 900, speedKmh: 92,
           headingDeg: 0, accuracyM: 4, timestamp,
         },
         null,
@@ -144,6 +170,29 @@ describe('RideRepository', () => {
     expect(detail?.stats.topSpeedKmh).toBe(40);
     expect(detail?.endedAt).toBe(detail?.samples[detail.samples.length - 1].timestamp);
     expect(await relaunched.recoverUnfinishedRides()).toEqual([]);
+  });
+
+  it('derives legacy hasObdSpeed from recorded 010D samples instead of trusting GPS-derived summary peaks', async () => {
+    const { hasObdSpeed: _omitted, ...legacyStats } = sampleRide.stats;
+    const legacySummary = { ...legacyStats, hasObdData: true, topSpeedKmh: 95 };
+
+    // Legacy RPM-only ride with GPS speed peak in stats_json and no 010D sample rows
+    await rides.createRide(summary({ id: 'legacy-rpm', startedAt: 1000, stats: legacySummary }));
+    await rides.appendSamples([
+      { ...samplesFor('legacy-rpm', 1)[0], obdSpeedKmh: null, speedKmh: 95, rpm: 5200 },
+    ]);
+
+    // Legacy ride that actually recorded 010D speed samples
+    await rides.createRide(summary({ id: 'legacy-obd', startedAt: 2000, stats: legacySummary }));
+    await rides.appendSamples([
+      { ...samplesFor('legacy-obd', 1)[0], obdSpeedKmh: 62, speedKmh: 62, rpm: 4500 },
+    ]);
+
+    const listed = await rides.listRides();
+    expect(listed.find((r) => r.id === 'legacy-rpm')?.stats.hasObdSpeed).toBe(false);
+    expect(listed.find((r) => r.id === 'legacy-obd')?.stats.hasObdSpeed).toBe(true);
+    expect((await rides.getRideDetail('legacy-rpm'))?.stats.hasObdSpeed).toBe(false);
+    expect((await rides.getRideDetail('legacy-obd'))?.stats.hasObdSpeed).toBe(true);
   });
 });
 
@@ -212,11 +261,14 @@ describe('sample ride', () => {
     expect(stats.elevationGainM).toBeGreaterThan(510);
   });
 
-  it('matches the factory ratios above clutch-slip speed in each gear', () => {
-    for (let gear = 1; gear <= 6; gear++) {
-      const s = samples.find(s => s.gear === gear && s.speedKmh > 25)!;
-      expect(Math.abs(s.rpm! - expectedRpmForGear(s.speedKmh, gear, BIKE))).toBeLessThan(35);
-    }
+  it('has a chai break, measured demo beats, and three highlights without estimates', () => {
+    expect(new Set(samples.map(s => s.segmentIndex))).toEqual(new Set([0, 1]));
+    expect(samples.find(s => s.segmentIndex === 1)?.accelMs2).toBe(0);
+    expect(samples.every(s => s.gear === null && s.lateralG === 0 && s.leanAngleDeg === 0)).toBe(true);
+    expect(samples.every(s => s.hrvRrMs === s.rrIntervalsMs?.at(-1))).toBe(true);
+    expect(samples.some(s => s.rrIntervalsMs!.length > 1)).toBe(true);
+    expect(stats).toMatchObject({ maxLeanLeftDeg: 0, maxLeanRightDeg: 0, caloriesKcal: null,
+      hasRrData: true, highlightCount: 3 });
   });
 
   it('is an eventful ride', () => {
@@ -226,11 +278,6 @@ describe('sample ride', () => {
     expect(stats.bestZeroToHundredSec).toBeGreaterThan(6.5);
     expect(stats.bestZeroToHundredSec).toBeLessThan(10);
     expect(stats.maxDecelMs2).toBeGreaterThan(5);
-    for (const lean of [stats.maxLeanLeftDeg, stats.maxLeanRightDeg]) {
-      expect(lean).toBeGreaterThan(30);
-      expect(lean).toBeLessThanOrEqual(34);
-    }
-    expect(new Set(samples.map((s) => s.gear))).toEqual(new Set([0, 1, 2, 3, 4, 5, 6]));
     expect(samples[0].coolantTempC).toBeLessThan(35);
     expect(stats.maxCoolantTempC).toBeGreaterThan(85);
     expect(stats.maxRpm).toBeLessThan(BIKE.redlineRpm);
@@ -239,7 +286,8 @@ describe('sample ride', () => {
   it('is sampled at 1 Hz with position, speed and acceleration in agreement', () => {
     for (let i = 1; i < samples.length; i++) {
       const [a, b] = [samples[i - 1], samples[i]];
-      expect(b.timestamp - a.timestamp).toBe(1000);
+      expect(b.timestamp - a.timestamp).toBe(a.segmentIndex === b.segmentIndex ? 1000 : 301_000);
+      expect(b.elapsedMs - a.elapsedMs).toBe(1000);
       expect(Math.abs(b.accelMs2)).toBeLessThan(MAX_PLAUSIBLE_ACCEL_MS2);
       const gpsKmh =
         haversineDistanceKm(
@@ -253,7 +301,7 @@ describe('sample ride', () => {
     for (const s of samples) {
       for (const [key, value] of Object.entries({ ...s, ...s.extraPids })) {
         if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`bad ${key}`);
-        if (value === null) throw new Error(`missing ${key}`);
+        if (value === null && key !== 'gear') throw new Error(`missing ${key}`);
       }
       expect(s.throttlePct).toBeGreaterThanOrEqual(0);
       expect(s.throttlePct).toBeLessThanOrEqual(100);

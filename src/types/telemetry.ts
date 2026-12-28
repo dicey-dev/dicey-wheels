@@ -1,6 +1,13 @@
 export type UnitSystem = 'metric' | 'imperial';
 
-export type HeatmapMetric = 'speed' | 'rpm' | 'accel' | 'throttle' | 'lean' | 'coolant';
+export type HeatmapMetric =
+  | 'speed'
+  | 'rpm'
+  | 'accel'
+  | 'throttle'
+  | 'coolant'
+  | 'hr'
+  | 'hrv';
 
 export type MapStyleId = 'dark' | 'streets' | 'satellite' | 'terrain';
 
@@ -17,7 +24,7 @@ export type WatchConnectionState =
 
 export type HeartRateZone = 1 | 2 | 3 | 4 | 5;
 
-export type WatchRideAction = 'pause_resume' | 'stop' | 'highlight';
+export type WatchRideAction = 'pause_resume' | 'stay_paused' | 'stop' | 'highlight';
 
 export interface WatchDeviceInfo {
   id: string;
@@ -46,16 +53,21 @@ export interface CalibrationOffsets {
 export interface OverlayTelemetryPayload {
   speedText: string;
   speedUnit: string;
-  gearText: string;
-  rpm: number;
+  rpm: number | null;
+  rpmText: string;
   redlineRpm: number;
   shiftLightRpm: number;
   coolantText: string;
   accelText: string;
+  hrText: string;
   recording: boolean;
   autoPaused: boolean;
+  manualPaused?: boolean;
   durationText: string;
+  highlightCount: number;
   connected: boolean;
+  /** @deprecated Removed in v0.3.0 (no guessed gear); kept optional for bridge compat. */
+  gearText?: string;
 }
 
 export interface BikeProfile {
@@ -110,7 +122,8 @@ export interface TelemetrySample {
   obdSpeedKmh: number | null;
   gpsSpeedKmh: number | null;
   rpm: number | null;
-  gear: number | null; // 0 = Neutral, 1..6 = gear, null = unknown
+  /** @deprecated Always null in v0.3.0+ (no guessed gear). */
+  gear: number | null;
   throttlePct: number | null;
   engineLoadPct: number | null;
   coolantTempC: number | null;
@@ -121,12 +134,20 @@ export interface TelemetrySample {
   timingAdvanceDeg: number | null;
   fuelLevelPct: number | null;
   fuelRateLph: number | null;
-  accelMs2: number; // positive = accel, negative = decel/braking
+  accelMs2: number; // positive = accel, negative = decel/braking (derived strictly from OBD speed)
   accelG: number;
+  /** @deprecated Always 0 in v0.3.0+ (no pocket-unreliable lean/lateral G estimates). */
   lateralG: number;
-  leanAngleDeg: number; // negative = left, positive = right
+  /** @deprecated Always 0 in v0.3.0+ (no pocket-unreliable lean estimates). */
+  leanAngleDeg: number;
   distanceKm: number;
+  /** Route segment index; increments after every pause/resume so paths break cleanly across stops. */
+  segmentIndex?: number;
   heartRateBpm?: number | null;
+  /** Latest measured beat-to-beat RR interval in milliseconds directly from BLE 0x2A37 (never fabricated from BPM). */
+  hrvRrMs?: number | null;
+  /** All measured RR intervals (ms) captured within this sample window. */
+  rrIntervalsMs?: number[];
   isHighlight?: boolean;
   extraPids?: Record<string, number | string>;
 }
@@ -174,9 +195,17 @@ export interface RideStats {
   bestZeroToHundredSec: number | null;
   sampleCount: number;
   hasObdData: boolean;
+  /** True iff at least one direct OBD 010D vehicle speed reading was recorded. */
+  hasObdSpeed?: boolean;
   discoveredPidCount: number;
   avgHeartRateBpm?: number | null;
   maxHeartRateBpm?: number | null;
+  maxHrEvent?: PeakEvent | null;
+  avgRrMs?: number | null;
+  minRrMs?: number | null;
+  maxRrMs?: number | null;
+  hasRrData?: boolean;
+  /** @deprecated Removed in v0.3.0 (no estimated calories). */
   caloriesKcal?: number | null;
   highlightCount?: number;
 }

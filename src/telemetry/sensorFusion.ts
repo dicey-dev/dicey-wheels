@@ -9,40 +9,24 @@ import type {
 } from '@/types';
 import {
   applyCalibrationToSnapshot,
-  applySpeedCalibration,
   DEFAULT_CALIBRATION_OFFSETS,
 } from '@/config/bikeProfile';
-import { GearEstimator } from './gearEstimator';
-import { AccelEstimator, haversineDistanceKm, LeanAngleEstimator } from './kinematics';
-import { HEART_RATE_FRESH_MS, isHeartRate } from './watchMetrics';
+import { AccelEstimator, haversineDistanceKm } from './kinematics';
+import { isHeartRate, WatchWindow, type WatchBatch } from './watchMetrics';
 import { hasValidPosition } from './rideStats';
 
-/** OBD data older than this is ignored and GPS takes over. */
+/** OBD data older than this is unavailable. */
 export const OBD_FRESH_MS = 3000;
 const GPS_SPEED_FRESH_MS = 5000;
 const GPS_POSITION_FRESH_MS = 10_000;
-const IMU_FRESH_MS = 1000;
 const MAX_POSITION_ERROR_M = 100;
 const MAX_GPS_SPEED_KMH = 220;
 const MAX_SPEED_ERROR_M = 50;
-const GPS_JUMP_KMH = 35;
-/** Max plausible motorcycle acceleration on GPS (~7.8 m/s^2 = 28 km/h per second). */
-const MAX_GPS_ACCEL_KMH_PER_S = 28;
-const GPS_CONFIRM_WINDOW_MS = 4000;
 const OBD_MEDIUM_FRESH_MS = 10_000;
 const OBD_SLOW_FRESH_MS = 45_000;
-/** Longest interval bridged by integrating speed; beyond it the straight-line GPS distance is used. */
 const MAX_INTEGRATION_GAP_MS = 5000;
 
 const SPEED_PID = '010D';
-
-function isUsableGpsPosition(gps: GpsSample | null): gps is GpsSample {
-  return (
-    gps !== null &&
-    hasValidPosition(gps) &&
-    (gps.accuracyM === null || gps.accuracyM <= MAX_POSITION_ERROR_M)
-  );
-}
 
 type SnapshotField = Exclude<
   keyof ObdSnapshot,
@@ -134,49 +118,33 @@ export function collectExtraPids(obd: ObdSnapshot): Record<string, number | stri
 }
 
 interface SpeedReading {
-  source: 'obd' | 'gps';
   speedKmh: number;
   measuredAtMs: number;
 }
 
-/**
- * Merges the latest bike, GPS and IMU readings into one TelemetrySample per tick.
- *
- * Timestamps must share one clock (`Date.now()`). IMU axes follow the phone lying flat with its
- * top edge towards the front wheel: Y forward, Z up.
- */
+/** One bike/route/watch sample per heartbeat. Phone orientation is irrelevant. */
 export class SensorFusionEngine {
-  private readonly gearEstimator: GearEstimator;
   private readonly accelEstimator = new AccelEstimator();
-  private readonly leanEstimator = new LeanAngleEstimator();
-
+  private segmentIndex = 0;
+  private watch = new WatchWindow();
   private rideId: string;
   private rawObd: ObdSnapshot | null = null;
   private windowPeakSpeedKmh: SpeedReading | null = null;
   private windowPeakRpm: { rpm: number; measuredAtMs: number } | null = null;
   private obd: ObdSnapshot | null = null;
   private gps: GpsSample | null = null;
-  private lastValidGps: GpsSample | null = null;
-  private heartRate: { bpm: number; timestamp: number } | null = null;
   private highlightPending = false;
-  private imu: ImuSample | null = null;
-  private acceptedGps: SpeedReading | null = null;
-  private pendingGps: SpeedReading | null = null;
-  private gpsSpeed: SpeedReading | null = null;
-
   private lastTickMs: number | null = null;
   private elapsedMs = 0;
   private distanceKm = 0;
-  private lastSpeedKmh = 0;
-  private lastSource: SpeedReading['source'] | null = null;
-  private lastPosition: { latitude: number; longitude: number } | null = null;
+  private lastSpeedKmh: number | null = null;
+  private lastPosition: GpsSample | null = null;
 
   constructor(
-    bikeProfile: BikeProfile,
+    _bikeProfile: BikeProfile,
     rideId: string = '',
     private calibration: CalibrationOffsets = DEFAULT_CALIBRATION_OFFSETS
   ) {
-    this.gearEstimator = new GearEstimator(bikeProfile);
     this.rideId = rideId;
   }
 
@@ -185,14 +153,9 @@ export class SensorFusionEngine {
     this.rideId = rideId;
     this.rawObd = this.obd = null;
     this.gps = null;
-    this.lastValidGps = null;
-    this.imu = null;
-    this.heartRate = null;
-    this.highlightPending = false;
-    this.acceptedGps = this.pendingGps = this.gpsSpeed = null;
+    this.segmentIndex = 0;
     this.elapsedMs = 0;
     this.distanceKm = 0;
-    this.lastPosition = null;
     this.resetMotion();
     this.lastTickMs = startMs;
   }
@@ -200,25 +163,26 @@ export class SensorFusionEngine {
   /** Adds the time since the last tick, then stops the clock until `resume`. */
   pause(nowMs: number): void {
     this.advanceClock(nowMs);
-    this.lastPosition = null;
     this.resetMotion();
   }
 
   /** Restarts the clock; time and movement since `pause` are excluded from the ride. */
   resume(nowMs: number): void {
-    this.clearPeaks();
+    this.resetMotion();
+    this.segmentIndex++;
     this.lastTickMs = nowMs;
   }
 
-  setRideId(rideId: string): void {
-    this.rideId = rideId;
+  get activeDurationMs(): number {
+    return this.elapsedMs;
   }
 
   setCalibration(calibration: CalibrationOffsets): void {
     this.calibration = calibration;
     this.clearPeaks();
     this.accelEstimator.reset();
-    this.obd = this.rawObd && applyCalibrationToSnapshot(this.rawObd, calibration);
+    this.lastSpeedKmh = null;
+    this.obd = this.rawObd?.connected ? applyCalibrationToSnapshot(this.rawObd, calibration) : null;
   }
 
   private clearPeaks(): void {
@@ -232,7 +196,12 @@ export class SensorFusionEngine {
     this.rawObd = raw;
     const obd = raw?.connected ? applyCalibrationToSnapshot(raw, this.calibration) : null;
     this.obd = obd;
-    if (!obd) return;
+    if (!obd) {
+      this.clearPeaks();
+      this.accelEstimator.reset();
+      this.lastSpeedKmh = null;
+      return;
+    }
 
     // Poll batches can straddle a tick. Compare PID timestamps to the last poll,
     // not the tick time, so a late batch still contributes its newly observed peak.
@@ -259,92 +228,60 @@ export class SensorFusionEngine {
     // The same fix may be supplied by the foreground watcher, service, and timer.
     if (gps && this.gps && gps.timestamp <= this.gps.timestamp) return;
     this.gps = gps;
-    this.gpsSpeed = null;
-    const pending = this.pendingGps;
-    this.pendingGps = null;
-    if (!gps || (gps.accuracyM !== null && gps.accuracyM > MAX_SPEED_ERROR_M)) return;
-
-    let speedKmh = nonNegativeOrNull(gps.speedKmh);
-    if (isUsableGpsPosition(gps)) {
-      const previous = this.lastValidGps;
-      this.lastValidGps = gps;
-      if (speedKmh === null && previous) {
-        const dt = gps.timestamp - previous.timestamp;
-        if (dt > 0 && dt <= GPS_POSITION_FRESH_MS) {
-          speedKmh = haversineDistanceKm(
-            previous.latitude, previous.longitude, gps.latitude, gps.longitude
-          ) * 3_600_000 / dt;
-        }
-      }
-    }
-    if (speedKmh === null || !Number.isFinite(speedKmh) || speedKmh > MAX_GPS_SPEED_KMH) return;
-
-    const reading: SpeedReading = { source: 'gps', speedKmh, measuredAtMs: gps.timestamp };
-    const previous = this.acceptedGps;
-    const recentPending = pending && gps.timestamp - pending.measuredAtMs <= GPS_CONFIRM_WINDOW_MS;
-    const confirmed = recentPending && Math.abs(speedKmh - pending.speedKmh) <= GPS_JUMP_KMH;
-    const dtMs = previous ? gps.timestamp - previous.measuredAtMs : 0;
-    const withinFreshInterval = dtMs > 0 && dtMs <= GPS_POSITION_FRESH_MS;
-    const maxPlausibleDelta = Math.max(GPS_JUMP_KMH, MAX_GPS_ACCEL_KMH_PER_S * (dtMs / 1000));
-    if (
-      previous &&
-      !confirmed &&
-      speedKmh - previous.speedKmh > maxPlausibleDelta &&
-      (withinFreshInterval || recentPending)
-    ) {
-      this.pendingGps = reading;
-      // Hold the last good fix (including its timestamp) until another fix confirms the jump.
-      this.gpsSpeed = previous;
-      return;
-    }
-    this.gpsSpeed = this.acceptedGps = reading;
   }
 
   private speeds(nowMs: number) {
     const obd = this.obd?.connected && nowMs - this.obd.timestamp <= OBD_FRESH_MS ? this.obd : null;
-    const obdSpeed = this.readObdSpeed(obd, nowMs);
-    const gps = this.gpsSpeed;
-    // Calibration offsets correct OBD wheel-speed bias; GPS stays the uncalibrated reference.
-    const gpsSpeed = gps && nowMs - gps.measuredAtMs <= GPS_SPEED_FRESH_MS ? gps : null;
-    const source = this.calibration.speedSource;
-    const speed = source === 'gps' ? gpsSpeed : source === 'obd' ? obdSpeed : obdSpeed ?? gpsSpeed;
-    return { obd, obdSpeed, gpsSpeed, speed };
+    const gps = this.gps;
+    const gpsSpeed = gps && nowMs - gps.timestamp <= GPS_SPEED_FRESH_MS &&
+      (gps.accuracyM === null || gps.accuracyM <= MAX_SPEED_ERROR_M)
+      ? nonNegativeOrNull(gps.speedKmh) : null;
+    return {
+      obd,
+      obdSpeed: this.readObdSpeed(obd, nowMs),
+      gpsSpeedKmh: gpsSpeed !== null && gpsSpeed <= MAX_GPS_SPEED_KMH ? gpsSpeed : null,
+    };
   }
 
   /** Inspect current motion without advancing time, distance, or consuming inter-tick peaks. */
   currentSpeedKmh(nowMs: number): number {
-    return this.speeds(nowMs).speed?.speedKmh ?? 0;
+    return this.speeds(nowMs).obdSpeed?.speedKmh ?? 0;
   }
 
   /** Returns measured speed when a fresh source is available, or null when motion is unknown. */
   currentMeasuredSpeedKmh(nowMs: number): number | null {
-    return this.speeds(nowMs).speed?.speedKmh ?? null;
+    return this.speeds(nowMs).obdSpeed?.speedKmh ?? null;
   }
 
-  updateHeartRate(bpm: number | null, timestampMs = Date.now()): void {
-    this.heartRate = isHeartRate(bpm) ? { bpm, timestamp: timestampMs } : null;
+  updateHeartRate(bpm: number | null, timestampMs = Date.now(), rrIntervalsMs: readonly number[] = []): void {
+    if (isHeartRate(bpm)) {
+      this.watch.push({ bpm, timestamp: timestampMs, rrIntervalsMs: [...rrIntervalsMs] });
+    } else {
+      this.watch = new WatchWindow();
+    }
+  }
+
+  get hasPendingHighlight(): boolean {
+    return this.highlightPending;
   }
 
   markNextSampleHighlight(): void {
     this.highlightPending = true;
   }
 
-  updateImu(imu: ImuSample | null): void {
-    this.imu = imu;
-  }
+  /** Older clients may still send IMU samples. Never use them for bike dynamics. */
+  updateImu(_imu: ImuSample | null): void {}
 
-  tick(nowMs: number): TelemetrySample {
-    const { obd, obdSpeed, gpsSpeed, speed } = this.speeds(nowMs);
+  tick(nowMs: number, watchBatch?: WatchBatch | null): TelemetrySample {
+    const { obd, obdSpeed, gpsSpeedKmh } = this.speeds(nowMs);
     const gps = this.gps;
     const gpsAgeMs = gps ? nowMs - gps.timestamp : Infinity;
-    const imu = this.imu && nowMs - this.imu.timestamp <= IMU_FRESH_MS ? this.imu : null;
-
-    const speedKmh = speed?.speedKmh ?? 0;
+    const speedKmh = obdSpeed?.speedKmh ?? 0;
     const peak = this.windowPeakSpeedKmh;
     const peakRpm = this.windowPeakRpm;
     this.clearPeaks();
-    // Keep distance, acceleration and gear based on the simultaneous live readings.
-    const recordedSpeed = peak && this.calibration.speedSource !== 'gps' &&
+    // Peaks belong to this window only. Distance and acceleration use the latest poll.
+    const recordedSpeed = peak && obdSpeed &&
       nowMs - peak.measuredAtMs <= OBD_FRESH_MS
       ? Math.max(peak.speedKmh, speedKmh)
       : speedKmh;
@@ -358,29 +295,26 @@ export class SensorFusionEngine {
         : null;
     const headingDeg = position ? nonNegativeOrNull(position.headingDeg) : null;
 
-    // The two sources disagree by a few km/h; switching between them is not acceleration.
-    if ((speed?.source ?? null) !== this.lastSource) this.accelEstimator.reset();
-    this.lastSource = speed?.source ?? null;
-    const { accelMs2, accelG } = speed
-      ? this.accelEstimator.update(speed.speedKmh, speed.measuredAtMs, imu ? imu.accelY : null)
+    if (!obdSpeed) this.accelEstimator.reset();
+    const { accelMs2, accelG } = obdSpeed
+      ? this.accelEstimator.update(obdSpeed.speedKmh, obdSpeed.measuredAtMs)
       : { accelMs2: 0, accelG: 0 };
 
-    const leanAngleDeg = this.leanEstimator.update({
-      speedKmh,
-      timestampMs: nowMs,
-      headingDeg,
-      headingTimestampMs: gps?.timestamp,
-      gyroZ: imu ? imu.gyroZ : null,
-    });
-
-    this.accumulateDistance(speedKmh, position, nowMs);
+    this.accumulateDistance(obdSpeed, position, nowMs);
     this.advanceClock(nowMs);
 
     const rpm = this.readFreshObdNumber(obd, 'rpm', [{ pid: '010C', maxAgeMs: OBD_FRESH_MS }], nowMs);
-    const age = this.heartRate ? nowMs - this.heartRate.timestamp : Infinity;
+    const heart = watchBatch === undefined ? this.watch.read(nowMs) : watchBatch;
+    const rrIntervalsMs = heart?.rrIntervalsMs ?? [];
     const highlight = this.highlightPending;
     this.highlightPending = false;
-    const extraPids = obd && this.rawObd ? collectExtraPids(this.rawObd) : undefined;
+    let extraPids = obd && this.rawObd ? this.extras(this.rawObd) : undefined;
+    // Preserve the original BLE packet boundaries and times in the existing JSON column.
+    // A held BPM has no new packets, so it never duplicates a measured beat.
+    if (heart?.packets.length) {
+      extraPids ??= {};
+      extraPids['raw.watch'] = JSON.stringify(heart.packets);
+    }
     return {
       rideId: this.rideId,
       timestamp: nowMs,
@@ -392,11 +326,11 @@ export class SensorFusionEngine {
       headingDeg,
       speedKmh: recordedSpeed,
       obdSpeedKmh: obdSpeed?.speedKmh ?? null,
-      gpsSpeedKmh: gpsSpeed?.speedKmh ?? null,
+      gpsSpeedKmh,
       rpm: peakRpm && nowMs - peakRpm.measuredAtMs <= OBD_FRESH_MS
         ? Math.max(peakRpm.rpm, rpm ?? 0)
         : rpm,
-      gear: this.gearEstimator.update(rpm, speed ? speedKmh : null, nowMs),
+      gear: null,
       throttlePct: this.readFreshObdNumber(
         obd,
         'throttlePct',
@@ -425,10 +359,13 @@ export class SensorFusionEngine {
       fuelRateLph: this.readFreshObdNumber(obd, 'fuelRateLph', [{ pid: '015E', maxAgeMs: OBD_MEDIUM_FRESH_MS }], nowMs),
       accelMs2,
       accelG,
-      lateralG: Math.tan((leanAngleDeg * Math.PI) / 180),
-      leanAngleDeg,
+      lateralG: 0,
+      leanAngleDeg: 0,
       distanceKm: this.distanceKm,
-      heartRateBpm: this.heartRate && age >= 0 && age <= HEART_RATE_FRESH_MS ? this.heartRate.bpm : null,
+      segmentIndex: this.segmentIndex,
+      heartRateBpm: heart?.bpm ?? null,
+      hrvRrMs: rrIntervalsMs[rrIntervalsMs.length - 1] ?? null,
+      rrIntervalsMs,
       ...(highlight ? { isHighlight: true } : {}),
       ...(extraPids ? { extraPids } : {}),
     };
@@ -457,29 +394,48 @@ export class SensorFusionEngine {
     // The snapshot stays fresh while any PID answers, so check the speed reading itself.
     const measuredAtMs = obd.rawReadings[SPEED_PID]?.timestamp ?? obd.timestamp;
     if (nowMs - measuredAtMs > OBD_FRESH_MS) return null;
-    return { source: 'obd', speedKmh, measuredAtMs };
+    return { speedKmh, measuredAtMs };
   }
 
-  private accumulateDistance(
-    speedKmh: number,
-    position: { latitude: number; longitude: number } | null,
-    nowMs: number
-  ): void {
-    const dtMs = this.lastTickMs === null ? 0 : nowMs - this.lastTickMs;
-    if (dtMs > 0 && dtMs <= MAX_INTEGRATION_GAP_MS) {
-      this.distanceKm += (((speedKmh + this.lastSpeedKmh) / 2) * dtMs) / 3_600_000;
-    } else if (dtMs > MAX_INTEGRATION_GAP_MS && position && this.lastPosition) {
-      this.distanceKm += haversineDistanceKm(
-        this.lastPosition.latitude,
-        this.lastPosition.longitude,
-        position.latitude,
-        position.longitude
-      );
+  // The repository persists extraPids verbatim. Keep adjustment provenance alongside each
+  // affected measurement so changing offsets midway through a ride remains reversible.
+  private extras(raw: ObdSnapshot) {
+    const extras = collectExtraPids(raw) ?? {};
+    const { speedScalePct, speedOffsetKmh, rpmOffset, coolantOffsetC, voltageOffsetV } = this.calibration;
+    if ((speedScalePct || speedOffsetKmh) && raw.speedKmh !== null) {
+      extras['raw.speedKmh'] = raw.speedKmh;
+      extras['offset.speedScalePct'] = speedScalePct;
+      extras['offset.speedOffsetKmh'] = speedOffsetKmh;
     }
-    this.lastSpeedKmh = speedKmh;
-    if (position) {
-      this.lastPosition = { latitude: position.latitude, longitude: position.longitude };
+    for (const [field, offset] of [
+      ['rpm', rpmOffset], ['coolantTempC', coolantOffsetC], ['batteryVoltage', voltageOffsetV],
+    ] as const) {
+      if (offset && raw[field] !== null) {
+        extras['raw.' + field] = raw[field];
+        extras['offset.' + field] = offset;
+      }
     }
+    return Object.keys(extras).length ? extras : undefined;
+  }
+
+  private accumulateDistance(speed: SpeedReading | null, position: GpsSample | null, nowMs: number) {
+    const dt = this.lastTickMs === null ? 0 : nowMs - this.lastTickMs;
+    const routeOnly = !this.obd;
+    if (dt > 0 && dt <= MAX_INTEGRATION_GAP_MS) {
+      if (speed) {
+        const mean = ((this.lastSpeedKmh ?? speed.speedKmh) + speed.speedKmh) / 2;
+        this.distanceKm += mean * dt / 3_600_000;
+      } else if (routeOnly && position && this.lastPosition && position.speedKmh !== 0) {
+        const last = this.lastPosition;
+        const km = haversineDistanceKm(last.latitude, last.longitude, position.latitude, position.longitude);
+        const fixDt = position.timestamp - last.timestamp;
+        if (fixDt > 0 && fixDt <= GPS_POSITION_FRESH_MS && km * 3_600_000 <= MAX_GPS_SPEED_KMH * fixDt) {
+          this.distanceKm += km;
+        }
+      }
+    }
+    this.lastSpeedKmh = speed?.speedKmh ?? null;
+    this.lastPosition = routeOnly ? position : null;
   }
 
   /** Elapsed time never decreases, even if the wall clock is corrected backwards mid-ride. */
@@ -490,10 +446,10 @@ export class SensorFusionEngine {
 
   private resetMotion(): void {
     this.clearPeaks();
-    this.gearEstimator.reset();
     this.accelEstimator.reset();
-    this.leanEstimator.reset();
-    this.lastSpeedKmh = 0;
-    this.lastSource = null;
+    this.lastSpeedKmh = null;
+    this.lastPosition = null;
+    this.watch = new WatchWindow();
+    this.highlightPending = false;
   }
 }

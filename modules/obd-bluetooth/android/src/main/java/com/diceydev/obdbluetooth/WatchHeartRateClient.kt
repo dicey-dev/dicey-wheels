@@ -25,14 +25,31 @@ private val batteryService = watchUuid("180f")
 private val batteryLevel = watchUuid("2a19")
 private val watchName = Regex("watch|wear|garmin|polar|wahoo|amazfit|suunto|coros", RegexOption.IGNORE_CASE)
 
-internal fun decodeHeartRate(value: ByteArray): Int? {
+internal data class HeartRateMeasurement(val bpm: Int, val rrIntervalsMs: List<Int>) {
+  val latestRrMs: Int? get() = rrIntervalsMs.lastOrNull()
+}
+
+internal fun decodeHeartRate(value: ByteArray): HeartRateMeasurement? {
   if (value.size < 2) return null
-  var bpm = value[1].toInt() and 0xff
-  if (value[0].toInt() and 1 != 0) {
-    if (value.size < 3) return null
-    bpm += (value[2].toInt() and 0xff) shl 8
+  fun byte(i: Int) = value[i].toInt() and 0xff
+  fun word(i: Int) = byte(i) or (byte(i + 1) shl 8)
+  val flags = byte(0)
+  val wide = flags and 1 != 0
+  if (wide && value.size < 3) return null
+  val bpm = if (wide) word(1) else byte(1)
+  if (bpm !in 26..240) return null
+
+  val intervals = mutableListOf<Int>()
+  if (flags and 0x10 != 0) {
+    var offset = if (wide) 3 else 2
+    if (flags and 0x08 != 0) offset += 2 // Energy Expended
+    while (offset + 1 < value.size) {
+      val ms = Math.round(word(offset) * 1000.0 / 1024.0).toInt()
+      if (ms in 1..3000) intervals.add(ms)
+      offset += 2
+    }
   }
-  return bpm.takeIf { it in 26..240 }
+  return HeartRateMeasurement(bpm, intervals)
 }
 
 /** Main-thread owned. Only this client's scanner callback and GATT are ever stopped. */
@@ -41,7 +58,7 @@ internal fun decodeHeartRate(value: ByteArray): Int? {
 internal class WatchHeartRateClient(
   private val onFound: (Map<String, Any>) -> Unit,
   private val onState: (String, String?) -> Unit,
-  private val onHeartRate: (Int) -> Unit,
+  private val onHeartRate: (HeartRateMeasurement, Long) -> Unit,
   private val onBattery: (Int) -> Unit
 ) : BluetoothGattCallback() {
   private val main = Handler(Looper.getMainLooper())
@@ -186,8 +203,9 @@ internal class WatchHeartRateClient(
 
   override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: Characteristic, value: ByteArray) {
     if (characteristic.uuid != measurement) return
-    val bpm = decodeHeartRate(value) ?: return
-    dispatch(gatt) { onHeartRate(bpm) }
+    val packet = decodeHeartRate(value) ?: return
+    val timestamp = System.currentTimeMillis()
+    dispatch(gatt) { onHeartRate(packet, timestamp) }
   }
 
   @Deprecated("Used before API 33")
