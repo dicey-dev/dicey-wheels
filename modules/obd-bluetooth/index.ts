@@ -14,6 +14,7 @@ export type RideNotificationState = 'recording' | 'auto' | 'manual' | 'saving' |
 
 export interface ShareCapabilities {
   instagramInstalled: boolean;
+  instagramDirectStoryConfigured?: boolean;
   xInstalled: boolean;
 }
 
@@ -26,6 +27,7 @@ export interface NativeShareResult {
   launched: boolean;
   target: 'instagram' | 'x' | 'chooser';
   fallback: boolean;
+  directStory?: boolean;
 }
 
 type Events = {
@@ -126,7 +128,7 @@ export const ObdBluetooth: ObdBluetoothModule = native ?? {
   async startRideService() {},
   async stopRideService() {},
   async getShareCapabilities() {
-    return { instagramInstalled: false, xInstalled: false };
+    return { instagramInstalled: false, instagramDirectStoryConfigured: false, xInstalled: false };
   },
   async renderShareCard() {
     throw new Error('Share card rendering requires the Android app build.');

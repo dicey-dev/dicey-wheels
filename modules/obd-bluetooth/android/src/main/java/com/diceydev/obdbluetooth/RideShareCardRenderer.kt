@@ -229,13 +229,11 @@ object RideShareCardRenderer {
       }
     }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+    val boundsStream = openStream() ?: return null
+    boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-    var sampleSize = 1
-    while (bounds.outWidth / (sampleSize * 2) >= maxDim && bounds.outHeight / (sampleSize * 2) >= maxDim) {
-      sampleSize *= 2
-    }
+    val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
     val opts = BitmapFactory.Options().apply {
       inSampleSize = sampleSize
       inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -259,6 +257,15 @@ object RideShareCardRenderer {
     )
     if (rotated !== decoded) decoded.recycle()
     return rotated
+  }
+
+  fun computeInSampleSize(outWidth: Int, outHeight: Int, maxDim: Int): Int {
+    if (outWidth <= 0 || outHeight <= 0 || maxDim <= 0) return 1
+    var sampleSize = 1
+    while (outWidth / (sampleSize * 2) >= maxDim && outHeight / (sampleSize * 2) >= maxDim) {
+      sampleSize *= 2
+    }
+    return sampleSize
   }
 
   private fun drawPhotoScrim(canvas: Canvas, w: Int, h: Int, format: String) {

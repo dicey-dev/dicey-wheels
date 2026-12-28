@@ -164,6 +164,8 @@ export function ExportSheet({
         );
         if (res.fallback) {
           setStatusMessage('Instagram not installed — opened Android share sheet.');
+        } else if (res.directStory === false) {
+          setStatusMessage('Opened Instagram — pick Stories to post.');
         }
       } else if (action === 'x_post') {
         const res = await ObdBluetooth.shareToX(rendered.path, renderSpec.caption);

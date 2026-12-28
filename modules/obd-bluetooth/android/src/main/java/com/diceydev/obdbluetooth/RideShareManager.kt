@@ -23,9 +23,36 @@ object RideShareManager {
   const val PACKAGE_INSTAGRAM = "com.instagram.android"
   const val PACKAGE_X = "com.twitter.android"
   const val ACTION_IG_STORY = "com.instagram.share.ADD_TO_STORY"
+  const val META_FACEBOOK_APP_ID = "com.diceydev.diceywheels.FACEBOOK_APP_ID"
   const val MIME_PNG = "image/png"
 
   fun fileProviderAuthority(packageName: String): String = "$packageName.share.fileprovider"
+
+  /**
+   * Reads an optional registered Meta/Facebook App ID from AndroidManifest meta-data.
+   * Meta's `com.instagram.share.ADD_TO_STORY` rejects package names and requires a numeric App ID.
+   */
+  fun readFacebookAppId(context: Context): String? {
+    val raw = runCatching {
+      val info = if (Build.VERSION.SDK_INT >= 33) {
+        context.packageManager.getApplicationInfo(
+          context.packageName,
+          PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+      }
+      @Suppress("DEPRECATION")
+      info.metaData?.get(META_FACEBOOK_APP_ID)?.toString()
+    }.getOrNull()
+    return normalizeFacebookAppId(raw)
+  }
+
+  fun normalizeFacebookAppId(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    return trimmed.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+  }
 
   fun isPackageInstalled(context: Context, packageName: String): Boolean {
     return runCatching {
@@ -41,6 +68,7 @@ object RideShareManager {
 
   fun getCapabilities(context: Context): Map<String, Boolean> = mapOf(
     "instagramInstalled" to isPackageInstalled(context, PACKAGE_INSTAGRAM),
+    "instagramDirectStoryConfigured" to (readFacebookAppId(context) != null),
     "xInstalled" to isPackageInstalled(context, PACKAGE_X)
   )
 
@@ -53,29 +81,47 @@ object RideShareManager {
   ): Map<String, Any> {
     val file = resolveImageFile(imagePath)
     val contentUri = FileProvider.getUriForFile(context, fileProviderAuthority(context.packageName), file)
+    val facebookAppId = readFacebookAppId(context)
 
-    val storyIntent = Intent(ACTION_IG_STORY).apply {
-      putExtra("source_application", context.packageName)
-      if (isSticker) {
-        type = MIME_PNG
-        putExtra("interactive_asset_uri", contentUri)
-        putExtra("top_background_color", topColor)
-        putExtra("bottom_background_color", bottomColor)
-      } else {
-        setDataAndType(contentUri, MIME_PNG)
+    if (facebookAppId != null) {
+      val storyIntent = Intent(ACTION_IG_STORY).apply {
+        putExtra("source_application", facebookAppId)
+        if (isSticker) {
+          type = MIME_PNG
+          putExtra("interactive_asset_uri", contentUri)
+          putExtra("top_background_color", topColor)
+          putExtra("bottom_background_color", bottomColor)
+        } else {
+          setDataAndType(contentUri, MIME_PNG)
+        }
+        clipData = ClipData.newRawUri("Dicey Wheels Story", contentUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
       }
+
+      if (storyIntent.resolveActivity(context.packageManager) != null) {
+        context.grantUriPermission(PACKAGE_INSTAGRAM, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(storyIntent)
+        return mapOf("launched" to true, "target" to "instagram", "fallback" to false, "directStory" to true)
+      }
+    }
+
+    // Without a registered Meta App ID, hand the 9:16 PNG directly to Instagram's ACTION_SEND
+    // share sheet (so Instagram never rejects source_application and lets the rider pick Stories).
+    val igSendIntent = Intent(Intent.ACTION_SEND).apply {
+      type = MIME_PNG
+      setPackage(PACKAGE_INSTAGRAM)
+      putExtra(Intent.EXTRA_STREAM, contentUri)
       clipData = ClipData.newRawUri("Dicey Wheels Story", contentUri)
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-
-    if (storyIntent.resolveActivity(context.packageManager) != null) {
+    if (igSendIntent.resolveActivity(context.packageManager) != null) {
       context.grantUriPermission(PACKAGE_INSTAGRAM, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      context.startActivity(storyIntent)
-      return mapOf("launched" to true, "target" to "instagram", "fallback" to false)
+      context.startActivity(igSendIntent)
+      return mapOf("launched" to true, "target" to "instagram", "fallback" to false, "directStory" to false)
     }
 
     launchChooser(context, contentUri, null, "Share ride story")
-    return mapOf("launched" to true, "target" to "chooser", "fallback" to true)
+    return mapOf("launched" to true, "target" to "chooser", "fallback" to true, "directStory" to false)
   }
 
   fun shareToX(
@@ -119,37 +165,30 @@ object RideShareManager {
   fun saveToGallery(context: Context, imagePath: String, displayName: String): String {
     val file = resolveImageFile(imagePath)
     val safeName = sanitizeFilename(displayName)
-    if (Build.VERSION.SDK_INT >= 29) {
-      val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "$safeName.png")
-        put(MediaStore.Images.Media.MIME_TYPE, MIME_PNG)
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Dicey Wheels")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
-      }
-      val resolver = context.contentResolver
-      val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        ?: throw IllegalStateException("Could not create MediaStore entry")
-      try {
-        resolver.openOutputStream(uri)?.use { out ->
-          FileInputStream(file).use { input -> input.copyTo(out) }
-        } ?: throw IllegalStateException("Could not open MediaStore output stream")
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return uri.toString()
-      } catch (e: Exception) {
-        runCatching { resolver.delete(uri, null, null) }
-        throw e
-      }
+    if (Build.VERSION.SDK_INT < 29) {
+      throw UnsupportedOperationException("Saving directly to the gallery requires Android 10+; use More apps to save or share.")
     }
-
-    val pictures = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.cacheDir
-    val destDir = File(pictures, "Dicey Wheels").apply { mkdirs() }
-    val dest = File(destDir, "$safeName.png")
-    FileInputStream(file).use { input ->
-      FileOutputStream(dest).use { out -> input.copyTo(out) }
+    val values = ContentValues().apply {
+      put(MediaStore.Images.Media.DISPLAY_NAME, "$safeName.png")
+      put(MediaStore.Images.Media.MIME_TYPE, MIME_PNG)
+      put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Dicey Wheels")
+      put(MediaStore.Images.Media.IS_PENDING, 1)
     }
-    return Uri.fromFile(dest).toString()
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+      ?: throw IllegalStateException("Could not create MediaStore entry")
+    try {
+      resolver.openOutputStream(uri)?.use { out ->
+        FileInputStream(file).use { input -> input.copyTo(out) }
+      } ?: throw IllegalStateException("Could not open MediaStore output stream")
+      values.clear()
+      values.put(MediaStore.Images.Media.IS_PENDING, 0)
+      resolver.update(uri, values, null, null)
+      return uri.toString()
+    } catch (e: Exception) {
+      runCatching { resolver.delete(uri, null, null) }
+      throw e
+    }
   }
 
   fun copyPickedPhotoToCache(context: Context, sourceUri: Uri): String {
