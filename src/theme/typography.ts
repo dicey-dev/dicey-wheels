@@ -1,7 +1,7 @@
 import type { TextStyle } from 'react-native';
 import { colors, fontMono } from './colors';
 
-/** Four text roles cover the whole app; screens only vary size and colour. */
+/** A handful of text roles covers the whole app; screens only vary size and colour. */
 
 /** Micro label above a value. */
 export const label: TextStyle = {
@@ -12,12 +12,18 @@ export const label: TextStyle = {
   textTransform: 'uppercase',
 };
 
-/** Any live or recorded number. */
+/** Any live or recorded number. Tabular figures keep digits from shifting as they change. */
 export const numeral: TextStyle = {
   color: colors.text,
-  fontFamily: fontMono,
   fontWeight: '700',
   fontVariant: ['tabular-nums'],
+};
+
+/** Raw protocol text: PID codes, hex replies, terminal traffic. */
+export const code: TextStyle = {
+  color: colors.textMuted,
+  fontFamily: fontMono,
+  fontSize: 12,
 };
 
 export const heading: TextStyle = {

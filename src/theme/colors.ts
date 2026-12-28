@@ -37,12 +37,20 @@ export const colors = {
   purple: '#818CF8',
   magenta: '#E879F9',
 
+  // Modal backdrop
+  backdrop: 'rgba(4, 6, 10, 0.72)',
+
   // Typography
   text: '#F4F6FA',
   textSecondary: '#A0AABF',
   textMuted: '#6E7A91',
   textInverse: '#07131C',
+  /** Text and icons on a filled primary (glacial cyan) control. */
+  primaryText: '#07131C',
 } as const;
+
+/** Vertical size of the controls a gloved rider uses while riding. */
+export const RIDE_CONTROL_HEIGHT = 64;
 
 export const spacing = {
   xs: 4,

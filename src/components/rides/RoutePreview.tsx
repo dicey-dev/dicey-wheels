@@ -32,7 +32,7 @@ export function RoutePreview({ route }: { route: RideSummary['routePreview'] }) 
   if (!route.length) {
     return (
       <View style={[styles.panel, styles.empty]}>
-        <Text style={styles.caption}>No GPS track</Text>
+        <Text style={styles.caption}>No route recorded</Text>
       </View>
     );
   }

@@ -4,7 +4,7 @@ import { AppContextValue } from '@/state/AppContext';
 import { colors, fontMono, radii, spacing } from '@/theme/colors';
 import { label as labelText } from '@/theme/typography';
 import { ObdLogEntry } from '@/types';
-import { ActionButton, errorText, SectionTitle, tapHaptic } from './shared';
+import { ActionButton, errorText, tapHaptic } from './shared';
 
 const QUICK_COMMANDS = ['ATRV', 'ATDP', 'ATI', '0100', '010C', '010D', '0105', '0902'];
 /** Polling logs every request, so only the newest lines are worth drawing. */
@@ -72,8 +72,6 @@ export const ObdTerminal: React.FC<{
 
   return (
     <View style={styles.section}>
-      <SectionTitle title="Raw OBD terminal" />
-
       <View style={styles.inputRow}>
         <TextInput
           value={command}
@@ -188,7 +186,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: fontMono,
     paddingHorizontal: spacing.lg,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.bg,
     borderRadius: radii.pill,
   },
   chips: { gap: spacing.sm },
@@ -201,7 +199,7 @@ const styles = StyleSheet.create({
   },
   chipText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', fontFamily: fontMono },
   reply: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.bg,
     borderRadius: radii.lg,
     padding: spacing.lg,
     gap: spacing.xs,
@@ -209,7 +207,7 @@ const styles = StyleSheet.create({
   replyCommand: { color: colors.accentBright, fontSize: 12, fontFamily: fontMono },
   replyText: { color: colors.text, fontSize: 14, fontFamily: fontMono },
   replyFailed: { color: colors.red },
-  log: { backgroundColor: colors.surface, borderRadius: radii.lg, overflow: 'hidden' },
+  log: { backgroundColor: colors.bg, borderRadius: radii.lg, overflow: 'hidden' },
   logHeader: {
     flexDirection: 'row',
     alignItems: 'center',

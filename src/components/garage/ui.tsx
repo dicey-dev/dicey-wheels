@@ -19,7 +19,15 @@ export async function saveSettings(
   }
 }
 
-/** Titled card. Children become rows separated by hairlines; falsy children are skipped. */
+/** Children become rows separated by hairlines; falsy children are skipped. */
+export const Rows: React.FC<{ children: React.ReactNode }> = ({ children }) =>
+  React.Children.toArray(children).map((child, index) => (
+    // toArray keys follow the original position, so a row keeps its state when others come and go.
+    <View key={React.isValidElement(child) ? child.key : index} style={index > 0 && styles.nextRow}>
+      {child}
+    </View>
+  ));
+
 export const Section: React.FC<{ title: string; children: React.ReactNode }> = ({
   title,
   children,
@@ -29,15 +37,7 @@ export const Section: React.FC<{ title: string; children: React.ReactNode }> = (
       {title}
     </Text>
     <View style={styles.card}>
-      {React.Children.toArray(children).map((child, index) => (
-        // toArray keys follow the original position, so a row keeps its state when others come and go.
-        <View
-          key={React.isValidElement(child) ? child.key : index}
-          style={index > 0 && styles.nextRow}
-        >
-          {child}
-        </View>
-      ))}
+      <Rows>{children}</Rows>
     </View>
   </View>
 );
@@ -114,26 +114,29 @@ export const StepperRow: React.FC<{
   value: number;
   unit: string;
   step: number;
-  /** Symmetric bound around zero. */
-  limit: number;
-  digits: number;
+  min: number;
+  max: number;
+  digits?: number;
+  detail?: string;
+  /** Offsets show their sign and light up once they leave zero. */
+  signed?: boolean;
   onChange: (value: number) => void;
-}> = ({ label, value, unit, step, limit, digits, onChange }) => {
+}> = ({ label, value, unit, step, min, max, digits = 0, detail, signed = false, onChange }) => {
   const nudge = (direction: 1 | -1) => {
     tapHaptic();
-    const next = Math.max(-limit, Math.min(limit, value + direction * step));
+    const next = Math.max(min, Math.min(max, value + direction * step));
     // Repeated 0.1 steps drift in binary; settle on what the row displays.
     onChange(Number(next.toFixed(digits)));
   };
   const button = (direction: 1 | -1) => {
-    const blocked = direction > 0 ? value >= limit : value <= -limit;
+    const blocked = direction > 0 ? value >= max : value <= min;
     return (
       <Pressable
         onPress={() => nudge(direction)}
         disabled={blocked}
         accessibilityRole="button"
         accessibilityLabel={`${direction > 0 ? 'Increase' : 'Decrease'} ${label}`}
-        hitSlop={4}
+        hitSlop={2}
         style={({ pressed }) => [styles.step, (pressed || blocked) && styles.dim]}
       >
         <Ionicons name={direction > 0 ? 'add' : 'remove'} size={20} color={colors.text} />
@@ -141,16 +144,16 @@ export const StepperRow: React.FC<{
     );
   };
   return (
-    <SettingRow label={label}>
+    <SettingRow label={label} detail={detail}>
       <View style={styles.stepper}>
         {button(-1)}
         <Text
-          style={[styles.stepValue, value !== 0 && styles.stepValueSet]}
+          style={[styles.stepValue, signed && value !== 0 && styles.stepValueSet]}
           accessibilityLabel={`${label} ${value} ${unit}`}
           numberOfLines={1}
           adjustsFontSizeToFit
         >
-          {value > 0 ? '+' : ''}
+          {signed && value > 0 ? '+' : ''}
           {value.toFixed(digits)}
           <Text style={styles.stepUnit}> {unit}</Text>
         </Text>
@@ -191,7 +194,13 @@ const styles = StyleSheet.create({
   dim: { opacity: 0.4 },
   section: { gap: spacing.md },
   title: heading,
-  card: { backgroundColor: colors.surface, borderRadius: radii.lg, paddingHorizontal: spacing.lg },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.lg,
+  },
   nextRow: { borderTopWidth: 1, borderTopColor: colors.border },
   row: {
     flexDirection: 'row',
@@ -206,14 +215,14 @@ const styles = StyleSheet.create({
   segments: { backgroundColor: colors.bg },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   step: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.fill,
+    backgroundColor: colors.surfaceElevated,
   },
-  stepValue: { ...numeral, width: 84, fontSize: 15, textAlign: 'center', color: colors.textSecondary },
+  stepValue: { ...numeral, width: 78, fontSize: 15, textAlign: 'center', color: colors.text },
   stepValueSet: { color: colors.accentBright },
   stepUnit: { color: colors.textMuted, fontSize: 11, fontWeight: '600' },
   disclosed: { paddingBottom: spacing.lg },

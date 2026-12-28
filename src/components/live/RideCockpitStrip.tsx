@@ -7,82 +7,87 @@ import {
   convertSpeed,
   distanceUnitLabel,
   formatDuration,
-  formatGear,
+  GRAVITY_MS2,
   speedUnitLabel,
 } from '@/config/bikeProfile';
-import { colors, radii, spacing } from '@/theme/colors';
+import { colors, spacing } from '@/theme/colors';
 import { label as labelText, numeral } from '@/theme/typography';
 import { AppSettings } from '@/types';
-import { formatNumber, formatSigned, tachShiftRpm } from './shared';
+import { formatNumber, formatSigned, shiftLightRpm } from './shared';
 
-/** Everything a rider needs at a glance, under the map: speed, gear, revs, G and three totals. */
+/** Everything a rider needs at a glance, under the map. Only direct bike readings. */
 export const RideCockpitStrip = React.memo(function RideCockpitStrip({
   speedKmh,
   rpm,
-  gear,
-  accelG,
+  accelMs2,
   durationMs,
   distanceKm,
   topSpeedKmh,
   settings,
 }: {
-  speedKmh: number;
+  speedKmh: number | null;
   rpm: number | null;
-  gear: number | null;
-  accelG: number;
+  accelMs2: number | null;
   durationMs: number;
   distanceKm: number;
-  topSpeedKmh: number;
+  topSpeedKmh: number | null;
   settings: AppSettings;
 }) {
   const units = settings.unitSystem;
-  // Sensor noise around zero should not flicker between green and red.
-  const force = Math.abs(accelG) < 0.03 ? 0 : accelG;
+  const { redlineRpm, shiftLightRpm: redZoneRpm } = settings.bikeProfile;
+  const shiftAt = shiftLightRpm(settings);
+  const shifting = rpm !== null && shiftAt !== null && rpm >= shiftAt;
+  // ECU speed moves in whole km/h steps; ignore the jitter around zero.
+  const g = accelMs2 === null ? null : accelMs2 / GRAVITY_MS2;
+  const force = g !== null && Math.abs(g) < 0.03 ? 0 : g;
   return (
     <View style={styles.strip}>
       <View style={styles.hero}>
         <View style={styles.speed} accessible>
-          <Text style={styles.speedValue} allowFontScaling={false}>
-            {Math.round(convertSpeed(speedKmh, units))}
+          <Text
+            style={[styles.speedValue, speedKmh === null && styles.speedMissing]}
+            allowFontScaling={false}
+          >
+            {speedKmh === null ? '—' : Math.round(convertSpeed(speedKmh, units))}
           </Text>
           <Text style={styles.speedUnit}>{speedUnitLabel(units)}</Text>
         </View>
-        <View style={styles.force} accessible>
-          <Text style={styles.label}>{force < 0 ? 'Brake' : 'Accel'}</Text>
+        <View style={styles.reading} accessible>
+          <Text style={styles.label}>RPM</Text>
+          <Text
+            style={[styles.value, rpm === null && styles.missing, shifting && { color: colors.red }]}
+            maxFontSizeMultiplier={1.2}
+          >
+            {shifting ? 'SHIFT' : rpm === null ? '—' : Math.round(rpm).toLocaleString('en-US')}
+          </Text>
+        </View>
+        <View style={[styles.reading, styles.force]} accessible>
+          <Text style={styles.label}>{force !== null && force < 0 ? 'Brake' : 'Accel'}</Text>
           <Text
             style={[
-              styles.forceValue,
-              force !== 0 && { color: force > 0 ? colors.green : colors.red },
+              styles.value,
+              force === null && styles.missing,
+              force !== null && force !== 0 && { color: force > 0 ? colors.green : colors.red },
             ]}
             maxFontSizeMultiplier={1.2}
           >
             {formatSigned(force, 2)}
-            <Text style={styles.forceUnit}> G</Text>
-          </Text>
-        </View>
-        <View style={styles.gear} accessible accessibilityLabel={`Gear ${formatGear(gear)}`}>
-          <Text style={styles.gearValue} allowFontScaling={false}>
-            {formatGear(gear)}
+            {force === null ? null : <Text style={styles.unit}> G</Text>}
           </Text>
         </View>
       </View>
-      <RpmBar
-        rpm={rpm}
-        shiftRpm={tachShiftRpm(settings)}
-        maxRpm={Math.max(settings.bikeProfile.redlineRpm + 500, 10000)}
-      />
+      <RpmBar rpm={rpm} redZoneRpm={redZoneRpm} redlineRpm={redlineRpm} />
       <MetricStrip
-        size="lg"
         metrics={[
           { label: 'Time', value: formatDuration(durationMs) },
           {
-            label: 'Dist',
+            label: 'Distance',
             value: formatNumber(convertDistance(distanceKm, units), 1),
             unit: distanceUnitLabel(units),
           },
           {
-            label: 'Top',
-            value: formatNumber(convertSpeed(topSpeedKmh, units)),
+            label: 'Top speed',
+            value: formatNumber(topSpeedKmh === null ? null : convertSpeed(topSpeedKmh, units)),
             unit: speedUnitLabel(units),
           },
         ]}
@@ -92,22 +97,22 @@ export const RideCockpitStrip = React.memo(function RideCockpitStrip({
 });
 
 const styles = StyleSheet.create({
-  strip: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.md },
-  hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.xl },
-  speed: { flex: 1, flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
-  speedValue: { ...numeral, fontSize: 68, lineHeight: 72, fontWeight: '800', letterSpacing: -3 },
-  speedUnit: { color: colors.textSecondary, fontSize: 14, fontWeight: '600' },
-  force: { alignItems: 'flex-end', gap: 3 },
-  label: labelText,
-  forceValue: { ...numeral, fontSize: 18 },
-  forceUnit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
-  gear: {
-    width: 58,
-    height: 58,
-    borderRadius: radii.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.accentMuted,
+  strip: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    gap: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
-  gearValue: { ...numeral, color: colors.accentBright, fontSize: 34, fontWeight: '800' },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
+  speed: { flex: 1, flexDirection: 'row', alignItems: 'baseline', gap: 6 },
+  speedValue: { ...numeral, fontSize: 60, lineHeight: 64, fontWeight: '800', letterSpacing: -2 },
+  speedUnit: { color: colors.textSecondary, fontSize: 14, fontWeight: '600' },
+  speedMissing: { color: colors.textMuted, fontSize: 34, fontWeight: '500' },
+  missing: { color: colors.textMuted },
+  reading: { alignItems: 'flex-end', gap: 2, minWidth: 62 },
+  force: { minWidth: 76 },
+  label: labelText,
+  value: { ...numeral, fontSize: 21 },
+  unit: { color: colors.textMuted, fontSize: 13, fontWeight: '600' },
 });

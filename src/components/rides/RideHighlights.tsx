@@ -1,50 +1,89 @@
 import { memo, useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { getMetricValue } from '@/components/map/heatmapUtils';
 import { convertSpeed, formatDuration, speedUnitLabel } from '@/config/bikeProfile';
 import { colors, radii, spacing } from '@/theme/colors';
 import { heading, numeral } from '@/theme/typography';
 import type { TelemetrySample, UnitSystem } from '@/types';
+import type { Moment } from './moments';
 
-/** Moments the rider starred; each one jumps to its point on the map and chart. */
-export const RideHighlights = memo(function RideHighlights({ samples, units, onSelect }: {
+/** Peaks and starred highlights; each one jumps the map and both timeline traces to its sample. */
+export const RideHighlights = memo(function RideHighlights({ samples, peaks, units, activeIndex, onSelect }: {
   samples: TelemetrySample[];
+  peaks: Moment[];
   units: UnitSystem;
-  onSelect: (index: number) => void;
+  activeIndex: number | null;
+  onSelect: (moment: Moment) => void;
 }) {
-  const marks = useMemo(
-    () => samples.flatMap((sample, index) => sample.isHighlight ? [{ sample, index }] : []),
-    [samples],
-  );
-  if (!marks.length) return null;
+  const highlights = useMemo<Moment[]>(() => samples.flatMap((sample, index) => {
+    if (!sample.isHighlight) return [];
+    const kmh = getMetricValue(sample, 'speed');
+    return [{
+      key: `highlight-${index}`,
+      label: formatDuration(sample.elapsedMs),
+      value: kmh === null ? 'Highlight' : `${Math.round(convertSpeed(kmh, units))} ${speedUnitLabel(units)}`,
+      icon: 'star' as const,
+      color: colors.gold,
+      index,
+    }];
+  }), [samples, units]);
+
   return (
-    <View style={styles.section}>
-      <Text style={styles.title}>Highlights</Text>
-      <View style={styles.card}>
-        {marks.map(({ sample, index }, row) => (
-          <Pressable key={index} accessibilityRole="button" accessibilityHint="Show this moment on the map"
-            onPress={() => onSelect(index)}
-            style={({ pressed }) => [styles.row, row > 0 && styles.nextRow, pressed && styles.pressed]}>
-            <Ionicons name="star" size={16} color={colors.gold} />
-            <Text style={styles.time}>{formatDuration(sample.elapsedMs)}</Text>
-            <Text style={styles.speed}>
-              {convertSpeed(sample.speedKmh, units).toFixed(0)} {speedUnitLabel(units)}
-            </Text>
-            <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-          </Pressable>
-        ))}
-      </View>
-    </View>
+    <>
+      {peaks.length > 0 && (
+        <MomentRow title="Peak moments" moments={peaks} activeIndex={activeIndex} onSelect={onSelect} />
+      )}
+      {highlights.length > 0 && (
+        <MomentRow title="Highlights" moments={highlights} activeIndex={activeIndex} onSelect={onSelect} />
+      )}
+    </>
   );
 });
 
+function MomentRow({ title, moments, activeIndex, onSelect }: {
+  title: string;
+  moments: Moment[];
+  activeIndex: number | null;
+  onSelect: (moment: Moment) => void;
+}) {
+  return (
+    <View style={styles.section}>
+      <Text style={styles.title} accessibilityRole="header">{title}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bleed}
+        contentContainerStyle={styles.row}>
+        {moments.map(moment => {
+          const selected = moment.index === activeIndex;
+          return (
+            <Pressable key={moment.key} accessibilityRole="button" accessibilityState={{ selected }}
+              accessibilityLabel={`${moment.label}, ${moment.value}`}
+              accessibilityHint="Shows this moment on the map and timeline"
+              onPress={() => onSelect(moment)}
+              style={({ pressed }) => [styles.chip, selected && styles.selected, pressed && styles.pressed]}>
+              <Ionicons name={moment.icon} size={18} color={moment.color} />
+              <View>
+                <Text style={styles.label}>{moment.label}</Text>
+                <Text style={styles.value}>{moment.value}</Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   section: { gap: spacing.md },
-  title: heading,
-  card: { backgroundColor: colors.surface, borderRadius: radii.lg, paddingHorizontal: spacing.lg },
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 50 },
-  nextRow: { borderTopWidth: 1, borderTopColor: colors.border },
-  time: { ...numeral, fontSize: 15, flex: 1 },
-  speed: { ...numeral, color: colors.textSecondary, fontSize: 13 },
-  pressed: { opacity: 0.6 },
+  title: { ...heading, fontSize: 16 },
+  bleed: { marginHorizontal: -spacing.lg },
+  row: { gap: spacing.sm, paddingHorizontal: spacing.lg },
+  chip: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, paddingHorizontal: spacing.lg,
+    borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface,
+  },
+  selected: { borderColor: colors.accent, backgroundColor: colors.accentMuted },
+  pressed: { opacity: 0.7 },
+  label: { color: colors.textSecondary, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  value: { ...numeral, fontSize: 15 },
 });

@@ -565,6 +565,7 @@ const MAP_HTML = `<!DOCTYPE html>
 
   window.__UPDATE_MAP__ = function(payload) {
     const prevCount = state.points.length;
+    const prevActiveIdx = state.activeIdx;
     state.points = payload.points || [];
     state.pins = payload.pins || [];
     state.activeIdx = payload.activeIdx !== undefined ? payload.activeIdx : null;
@@ -587,6 +588,19 @@ const MAP_HTML = `<!DOCTYPE html>
       } else if (!state.hasFitted || (prevCount === 0 && state.points.length > 0)) {
         fitBounds(true);
         return;
+      } else if (
+        !state.followLatest &&
+        state.activeMarker &&
+        state.activeIdx !== null &&
+        state.activeIdx !== prevActiveIdx
+      ) {
+        const sp = worldToScreen(state.activeMarker.lat, state.activeMarker.lng);
+        const padX = Math.min(48, width * 0.14);
+        const padY = Math.min(48, height * 0.14);
+        if (sp.x < padX || sp.x > width - padX || sp.y < padY || sp.y > height - padY) {
+          state.centerLat = state.activeMarker.lat;
+          state.centerLng = state.activeMarker.lng;
+        }
       }
     }
     render();
