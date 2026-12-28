@@ -98,14 +98,13 @@ export function getMetricValue(
   metric: HeatmapMetric
 ): number | null {
   switch (metric) {
-    case 'speed': {
-      const v = sample.obdSpeedKmh ?? (sample.rpm !== null ? sample.speedKmh : null);
-      return v !== null && Number.isFinite(v) ? v : null;
-    }
+    case 'speed':
+      if (sample.obdSpeedKmh === null || !Number.isFinite(sample.obdSpeedKmh)) return null;
+      return Number.isFinite(sample.speedKmh) ? sample.speedKmh : sample.obdSpeedKmh;
     case 'rpm':
       return sample.rpm !== null && Number.isFinite(sample.rpm) ? sample.rpm : null;
     case 'accel':
-      if (sample.obdSpeedKmh === null && sample.rpm === null) return null;
+      if (sample.obdSpeedKmh === null || !Number.isFinite(sample.obdSpeedKmh)) return null;
       return Number.isFinite(sample.accelMs2) ? sample.accelMs2 : null;
     case 'throttle':
       return sample.throttlePct !== null && Number.isFinite(sample.throttlePct)

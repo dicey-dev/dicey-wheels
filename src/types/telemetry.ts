@@ -195,6 +195,8 @@ export interface RideStats {
   bestZeroToHundredSec: number | null;
   sampleCount: number;
   hasObdData: boolean;
+  /** True iff at least one direct OBD 010D vehicle speed reading was recorded. */
+  hasObdSpeed?: boolean;
   discoveredPidCount: number;
   avgHeartRateBpm?: number | null;
   maxHeartRateBpm?: number | null;

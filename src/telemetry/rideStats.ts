@@ -48,6 +48,11 @@ export function hasValidPosition(
   );
 }
 
+export function hasMeasuredObdSpeed(stats: RideStats): boolean {
+  if (stats.hasObdSpeed !== undefined) return stats.hasObdSpeed;
+  return Boolean(stats.hasObdData && (stats.topSpeedEvent !== null || stats.topSpeedKmh > 0));
+}
+
 export function createEmptyRideStats(): RecordedStats {
   return {
     distanceKm: 0,
@@ -212,6 +217,7 @@ export function computeRideStats(
   }
 
   stats.hasObdData = seenParameters.size > 0;
+  stats.hasObdSpeed = seenParameters.has('obdSpeedKmh');
   stats.distanceKm = samples[samples.length - 1].distanceKm;
   stats.durationMs = Math.max(activeDurationMs, elapsed);
   if (wasMoving) {

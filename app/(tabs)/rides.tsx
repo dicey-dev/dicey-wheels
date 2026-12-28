@@ -12,6 +12,7 @@ import {
   convertDistance, convertSpeed, distanceUnitLabel, formatDuration, speedUnitLabel,
 } from '@/config/bikeProfile';
 import { useAppState } from '@/state/AppContext';
+import { hasMeasuredObdSpeed } from '@/telemetry/rideStats';
 import { colors, radii, spacing } from '@/theme/colors';
 import { body, heading, numeral, screenTitle } from '@/theme/typography';
 import type { RideSummary, UnitSystem } from '@/types';
@@ -33,7 +34,7 @@ function Peak({ icon, color, value, unit, label }: {
 
 function RideCard({ ride, units }: { ride: RideSummary; units: UnitSystem }) {
   const { stats } = ride;
-  const bike = stats.hasObdData;
+  const bike = hasMeasuredObdSpeed(stats);
   return (
     <Pressable accessibilityRole="button" accessibilityHint="Opens ride analysis"
       onPress={() => router.push(`/ride/${ride.id}`)}
@@ -97,7 +98,7 @@ function Totals({ rides, units }: { rides: RideSummary[]; units: UnitSystem }) {
   }
   const distance = real.reduce((sum, ride) => sum + ride.stats.distanceKm, 0);
   const time = totalTime(real.reduce((sum, ride) => sum + ride.stats.durationMs, 0));
-  const withBike = real.filter(ride => ride.stats.hasObdData);
+  const withBike = real.filter(ride => hasMeasuredObdSpeed(ride.stats));
   const top = Math.max(0, ...withBike.map(ride => ride.stats.topSpeedKmh));
   return (
     <MetricStrip style={styles.totals} metrics={[

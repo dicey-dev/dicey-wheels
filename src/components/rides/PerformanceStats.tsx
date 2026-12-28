@@ -5,6 +5,7 @@ import { Collapsible } from '@/components/live/shared';
 import {
   convertElevation, convertSpeed, elevationUnitLabel, formatDuration, GRAVITY_MS2, speedUnitLabel,
 } from '@/config/bikeProfile';
+import { hasMeasuredObdSpeed } from '@/telemetry/rideStats';
 import { colors, spacing } from '@/theme/colors';
 import { label as labelText, numeral } from '@/theme/typography';
 import type { RideStats, UnitSystem } from '@/types';
@@ -60,7 +61,7 @@ export const PerformanceStats = memo(function PerformanceStats({ stats: s, peaks
   units: UnitSystem;
   onSelect: (moment: Moment) => void;
 }) {
-  const bike = s.hasObdData;
+  const bike = hasMeasuredObdSpeed(s);
   const speed = (kmh: number) => bike ? convertSpeed(kmh, units).toFixed(1) : '—';
   const altitude = (m: number | null) => fixed(m === null ? null : convertElevation(m, units));
   const peak = (key: string) => peaks.find(moment => moment.key === key);

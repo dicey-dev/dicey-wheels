@@ -17,6 +17,7 @@ import {
   computeRideStats,
   detectBestSprints,
   expectedRpmForGear,
+  hasMeasuredObdSpeed,
   haversineDistanceKm,
   RideRecorder,
   RideStore,
@@ -792,6 +793,8 @@ describe('RideRecorder', () => {
     recorder.updateObd(null, T0 + 63_000);
     const detail = await recorder.stopRide(undefined, T0 + 100_000);
     expect(detail?.stats).toMatchObject({
+      hasObdData: true,
+      hasObdSpeed: true,
       durationMs: 3000, movingTimeMs: 2250, maxDecelEvent: null,
       pauseEvents: [
         { reason: 'auto', startedAt: T0 + 1250, resumedAt: T0 + 61_250 },
@@ -799,6 +802,23 @@ describe('RideRecorder', () => {
       ],
     });
     expect(store.saved).toEqual(detail?.samples);
+  });
+
+  it('tracks 010D speed availability separately from other OBD parameters', () => {
+    const rpmOnly = computeRideStats([
+      sample({ elapsedMs: 0, obdSpeedKmh: null, speedKmh: 0, rpm: 3200, batteryVoltage: 14.1 }),
+      sample({ elapsedMs: 1000, obdSpeedKmh: null, speedKmh: 0, rpm: 3600, coolantTempC: 86 }),
+    ]);
+    expect(rpmOnly.hasObdData).toBe(true);
+    expect(rpmOnly.hasObdSpeed).toBe(false);
+    expect(hasMeasuredObdSpeed(rpmOnly)).toBe(false);
+
+    const withSpeed = computeRideStats([
+      sample({ elapsedMs: 0, obdSpeedKmh: 0, speedKmh: 0, rpm: 1450 }),
+    ]);
+    expect(withSpeed.hasObdData).toBe(true);
+    expect(withSpeed.hasObdSpeed).toBe(true);
+    expect(hasMeasuredObdSpeed(withSpeed)).toBe(true);
   });
 
   it('keeps a five-minute traffic light and stale speed recording with ignition on', async () => {

@@ -26,7 +26,7 @@ import {
 } from '@/config/bikeProfile';
 import { useAppState, type AppContextValue } from '@/state/AppContext';
 import { rideRepository } from '@/storage/rideRepository';
-import { hasValidPosition } from '@/telemetry/rideStats';
+import { hasMeasuredObdSpeed, hasValidPosition } from '@/telemetry/rideStats';
 import { colors, radii, spacing } from '@/theme/colors';
 import { body, heading } from '@/theme/typography';
 import type { HeatmapMetric, MapStyleId, RideDetail, UnitSystem } from '@/types';
@@ -175,7 +175,7 @@ const Details = memo(function Details({
     } },
   ]);
   const active = activeSampleIndex === null ? undefined : ride.samples[activeSampleIndex];
-  const bike = ride.stats.hasObdData;
+  const bike = hasMeasuredObdSpeed(ride.stats);
   const speed = (kmh: number) => bike ? convertSpeed(kmh, units).toFixed(0) : '—';
   const maxHr = ride.stats.maxHeartRateBpm;
 

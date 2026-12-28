@@ -102,6 +102,24 @@ describe('heatmapUtils (Obsidian Ice)', () => {
     expect(pts[0].idx).toBe(1);
   });
 
+  it('requires measured 010D speed for speed and accel even when RPM is present, and preserves inter-tick speed peaks', () => {
+    const rpmOnly = makeSample({
+      obdSpeedKmh: null,
+      speedKmh: 0,
+      rpm: 4200,
+      accelMs2: 0,
+    });
+    expect(getMetricValue(rpmOnly, 'speed')).toBeNull();
+    expect(getMetricValue(rpmOnly, 'accel')).toBeNull();
+    expect(getMetricValue(rpmOnly, 'rpm')).toBe(4200);
+
+    const interTickPeak = makeSample({
+      obdSpeedKmh: 80,
+      speedKmh: 110,
+    });
+    expect(getMetricValue(interTickPeak, 'speed')).toBe(110);
+  });
+
   it('builds unit-aware metric legends including HR and HRV', () => {
     expect(getMetricLegend('speed', 'metric').unit).toBe('km/h');
     expect(getMetricLegend('speed', 'imperial').unit).toBe('mph');
