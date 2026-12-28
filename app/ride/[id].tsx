@@ -255,7 +255,7 @@ const Details = memo(function Details({
         </View>
       </ScrollView>
 
-      <ExportSheet ride={ride} hasTrack={hasTrack} visible={sheet === 'share'} onClose={() => setSheet(null)} />
+      <ExportSheet ride={ride} hasTrack={hasTrack} units={units} visible={sheet === 'share'} onClose={() => setSheet(null)} />
       <BottomSheet visible={sheet === 'more'} onClose={() => setSheet(null)} title={ride.title}>
         <View>
           <SheetRow label="Edit title & notes" icon="create-outline"

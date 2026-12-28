@@ -2,6 +2,7 @@ package com.diceydev.obdbluetooth
 
 import android.Manifest.permission
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -17,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
@@ -31,8 +33,14 @@ class ObdBluetoothModule : Module() {
   private val adapter: BluetoothAdapter? get() = context.getSystemService(BluetoothManager::class.java)?.adapter
   private val main = Handler(Looper.getMainLooper())
   private val io = Executors.newSingleThreadExecutor()
+  private val shareIo = Executors.newSingleThreadExecutor()
   private val active = AtomicReference<AdapterLink?>()
+  private val pendingPhotoPromise = AtomicReference<Promise?>()
   @Volatile private var scan: Discovery? = null
+
+  companion object {
+    private const val REQ_PICK_SHARE_PHOTO = 4109
+  }
 
   private val watch = WatchHeartRateClient(
     onFound = { sendEvent("onWatchFound", it) },
@@ -76,6 +84,7 @@ class ObdBluetoothModule : Module() {
 
     OnCreate {
       val ctx = context
+      runCatching { RideRecordingService.ensureChannels(ctx) }
       val filter = IntentFilter().apply {
         addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
@@ -268,7 +277,85 @@ class ObdBluetoothModule : Module() {
       }
     }
 
+    AsyncFunction("getShareCapabilities") {
+      RideShareManager.getCapabilities(context)
+    }
+
+    AsyncFunction("renderShareCard") { specJson: String, promise: Promise ->
+      shareIo.execute {
+        try {
+          val file = RideShareCardRenderer.renderToCacheFile(context, specJson)
+          promise.resolve(mapOf("path" to file.absolutePath, "uri" to Uri.fromFile(file).toString()))
+        } catch (e: Exception) {
+          promise.reject("ERR_SHARE_RENDER", e.message ?: "Failed to render ride card", e)
+        }
+      }
+    }
+
+    AsyncFunction("shareToInstagramStory") { imagePath: String, isSticker: Boolean, topColor: String, bottomColor: String ->
+      RideShareManager.shareToInstagramStory(context, imagePath, isSticker, topColor, bottomColor)
+    }
+
+    AsyncFunction("shareToX") { imagePath: String, caption: String ->
+      RideShareManager.shareToX(context, imagePath, caption)
+    }
+
+    AsyncFunction("shareImageFile") { imagePath: String, caption: String? ->
+      RideShareManager.shareGenericImage(context, imagePath, caption)
+    }
+
+    AsyncFunction("saveShareCardToGallery") { imagePath: String, displayName: String, promise: Promise ->
+      shareIo.execute {
+        try {
+          promise.resolve(RideShareManager.saveToGallery(context, imagePath, displayName))
+        } catch (e: Exception) {
+          promise.reject("ERR_SHARE_SAVE", e.message ?: "Failed to save image", e)
+        }
+      }
+    }
+
+    AsyncFunction("pickSharePhoto") { promise: Promise ->
+      val activity = appContext.currentActivity
+      if (activity == null) {
+        promise.reject("ERR_NO_ACTIVITY", "Cannot open photo picker without an active screen", null)
+        return@AsyncFunction
+      }
+      pendingPhotoPromise.getAndSet(promise)?.resolve(null)
+      val intent = if (Build.VERSION.SDK_INT >= 33) {
+        Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+      } else {
+        Intent(Intent.ACTION_GET_CONTENT).apply {
+          type = "image/*"
+          addCategory(Intent.CATEGORY_OPENABLE)
+        }
+      }
+      try {
+        activity.startActivityForResult(intent, REQ_PICK_SHARE_PHOTO)
+      } catch (e: Exception) {
+        pendingPhotoPromise.compareAndSet(promise, null)
+        promise.reject("ERR_PHOTO_PICKER", e.message ?: "Could not open photo picker", e)
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    OnActivityResult { _, payload ->
+      if (payload.requestCode != REQ_PICK_SHARE_PHOTO) return@OnActivityResult
+      val promise = pendingPhotoPromise.getAndSet(null) ?: return@OnActivityResult
+      val dataUri = payload.data?.data
+      if (payload.resultCode != Activity.RESULT_OK || dataUri == null) {
+        promise.resolve(null)
+        return@OnActivityResult
+      }
+      shareIo.execute {
+        try {
+          promise.resolve(RideShareManager.copyPickedPhotoToCache(context, dataUri))
+        } catch (e: Exception) {
+          promise.reject("ERR_PHOTO_COPY", e.message ?: "Could not load selected photo", e)
+        }
+      }
+    }
+
     OnDestroy {
+      pendingPhotoPromise.getAndSet(null)?.resolve(null)
       main.post { watch.disconnect() }
       TelemetryOverlayService.onPulseCallback = null
       TelemetryOverlayService.onHighlightCallback = null
@@ -286,6 +373,7 @@ class ObdBluetoothModule : Module() {
       stopScan()
       active.getAndSet(null)?.close()
       io.shutdownNow()
+      shareIo.shutdownNow()
     }
   }
 

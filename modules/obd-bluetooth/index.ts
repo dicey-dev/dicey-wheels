@@ -12,6 +12,24 @@ import type {
 
 export type RideNotificationState = 'recording' | 'auto' | 'manual' | 'saving' | 'saved' | 'failed';
 
+export interface ShareCapabilities {
+  instagramInstalled: boolean;
+  instagramDirectStoryConfigured?: boolean;
+  xInstalled: boolean;
+}
+
+export interface RenderedShareCard {
+  path: string;
+  uri: string;
+}
+
+export interface NativeShareResult {
+  launched: boolean;
+  target: 'instagram' | 'x' | 'chooser';
+  fallback: boolean;
+  directStory?: boolean;
+}
+
 type Events = {
   onBluetoothStateChanged: { enabled: boolean };
   onBluetoothDeviceOnline: { address: string; name: string | null };
@@ -53,6 +71,18 @@ export interface ObdBluetoothModule {
   updateOverlayData(data: OverlayTelemetryPayload): Promise<void>;
   startRideService?(title: string, subtitle: string): Promise<void>;
   stopRideService?(): Promise<void>;
+  getShareCapabilities(): Promise<ShareCapabilities>;
+  renderShareCard(specJson: string): Promise<RenderedShareCard>;
+  shareToInstagramStory(
+    imagePath: string,
+    isSticker: boolean,
+    topColor: string,
+    bottomColor: string
+  ): Promise<NativeShareResult>;
+  shareToX(imagePath: string, caption: string): Promise<NativeShareResult>;
+  shareImageFile(imagePath: string, caption: string | null): Promise<NativeShareResult>;
+  saveShareCardToGallery(imagePath: string, displayName: string): Promise<string>;
+  pickSharePhoto(): Promise<string | null>;
   addListener<K extends keyof Events>(event: K, listener: (data: Events[K]) => void): EventSubscription;
 }
 
@@ -97,6 +127,27 @@ export const ObdBluetooth: ObdBluetoothModule = native ?? {
   async updateOverlayData() {},
   async startRideService() {},
   async stopRideService() {},
+  async getShareCapabilities() {
+    return { instagramInstalled: false, instagramDirectStoryConfigured: false, xInstalled: false };
+  },
+  async renderShareCard() {
+    throw new Error('Share card rendering requires the Android app build.');
+  },
+  async shareToInstagramStory() {
+    throw new Error('Direct Instagram Story sharing requires the Android app build.');
+  },
+  async shareToX() {
+    throw new Error('Direct X sharing requires the Android app build.');
+  },
+  async shareImageFile() {
+    throw new Error('Image sharing requires the Android app build.');
+  },
+  async saveShareCardToGallery() {
+    throw new Error('Saving to gallery requires the Android app build.');
+  },
+  async pickSharePhoto() {
+    return null;
+  },
   addListener() { return { remove() {} }; },
 };
 
