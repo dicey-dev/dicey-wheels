@@ -171,6 +171,29 @@ describe('RideRepository', () => {
     expect(detail?.endedAt).toBe(detail?.samples[detail.samples.length - 1].timestamp);
     expect(await relaunched.recoverUnfinishedRides()).toEqual([]);
   });
+
+  it('derives legacy hasObdSpeed from recorded 010D samples instead of trusting GPS-derived summary peaks', async () => {
+    const { hasObdSpeed: _omitted, ...legacyStats } = sampleRide.stats;
+    const legacySummary = { ...legacyStats, hasObdData: true, topSpeedKmh: 95 };
+
+    // Legacy RPM-only ride with GPS speed peak in stats_json and no 010D sample rows
+    await rides.createRide(summary({ id: 'legacy-rpm', startedAt: 1000, stats: legacySummary }));
+    await rides.appendSamples([
+      { ...samplesFor('legacy-rpm', 1)[0], obdSpeedKmh: null, speedKmh: 95, rpm: 5200 },
+    ]);
+
+    // Legacy ride that actually recorded 010D speed samples
+    await rides.createRide(summary({ id: 'legacy-obd', startedAt: 2000, stats: legacySummary }));
+    await rides.appendSamples([
+      { ...samplesFor('legacy-obd', 1)[0], obdSpeedKmh: 62, speedKmh: 62, rpm: 4500 },
+    ]);
+
+    const listed = await rides.listRides();
+    expect(listed.find((r) => r.id === 'legacy-rpm')?.stats.hasObdSpeed).toBe(false);
+    expect(listed.find((r) => r.id === 'legacy-obd')?.stats.hasObdSpeed).toBe(true);
+    expect((await rides.getRideDetail('legacy-rpm'))?.stats.hasObdSpeed).toBe(false);
+    expect((await rides.getRideDetail('legacy-obd'))?.stats.hasObdSpeed).toBe(true);
+  });
 });
 
 describe('SettingsRepository', () => {

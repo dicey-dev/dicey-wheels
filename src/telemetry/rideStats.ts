@@ -49,8 +49,7 @@ export function hasValidPosition(
 }
 
 export function hasMeasuredObdSpeed(stats: RideStats): boolean {
-  if (stats.hasObdSpeed !== undefined) return stats.hasObdSpeed;
-  return Boolean(stats.hasObdData && (stats.topSpeedEvent !== null || stats.topSpeedKmh > 0));
+  return stats.hasObdSpeed === true;
 }
 
 export function createEmptyRideStats(): RecordedStats {

@@ -81,7 +81,15 @@ interface RideRow {
   is_sample: number;
   stats_json: string;
   route_preview_json: string;
+  has_obd_speed_sample?: number;
 }
+
+const SELECT_RIDES_SQL = `SELECT r.*,
+  EXISTS (
+    SELECT 1 FROM telemetry_samples s
+    WHERE s.ride_id = r.id AND s.obd_speed_kmh IS NOT NULL
+  ) AS has_obd_speed_sample
+  FROM rides r`;
 
 type SampleRow = Record<SampleColumnField, number | null> & {
   id: number;
@@ -91,6 +99,14 @@ type SampleRow = Record<SampleColumnField, number | null> & {
 };
 
 function toRideSummary(row: RideRow): RideSummary {
+  const parsedStats = parseJson<Partial<RideStats>>(row.stats_json, {});
+  const stats: RideStats = {
+    ...createEmptyRideStats(),
+    ...parsedStats,
+    ...(parsedStats.hasObdSpeed === undefined && row.has_obd_speed_sample !== undefined
+      ? { hasObdSpeed: row.has_obd_speed_sample === 1 }
+      : {}),
+  };
   return {
     id: row.id,
     title: row.title,
@@ -101,7 +117,7 @@ function toRideSummary(row: RideRow): RideSummary {
     bikeName: row.bike_name,
     isDemo: row.is_demo === 1,
     isSample: row.is_sample === 1,
-    stats: { ...createEmptyRideStats(), ...parseJson<Partial<RideStats>>(row.stats_json, {}) },
+    stats,
     routePreview: parseJson<Array<[number, number]>>(row.route_preview_json, []),
   };
 }
@@ -203,13 +219,13 @@ export class RideRepository implements RideStore {
   /** All rides, newest first. */
   async listRides(): Promise<RideSummary[]> {
     const db = await this.getExecutor();
-    const rows = await db.getAllAsync<RideRow>('SELECT * FROM rides ORDER BY started_at DESC, id');
+    const rows = await db.getAllAsync<RideRow>(`${SELECT_RIDES_SQL} ORDER BY r.started_at DESC, r.id`);
     return rows.map(toRideSummary);
   }
 
   async getRideDetail(rideId: string): Promise<RideDetail | null> {
     const db = await this.getExecutor();
-    const row = await db.getFirstAsync<RideRow>('SELECT * FROM rides WHERE id = ?', [rideId]);
+    const row = await db.getFirstAsync<RideRow>(`${SELECT_RIDES_SQL} WHERE r.id = ?`, [rideId]);
     if (!row) return null;
     return { ...toRideSummary(row), samples: await this.loadSamples(db, rideId) };
   }
