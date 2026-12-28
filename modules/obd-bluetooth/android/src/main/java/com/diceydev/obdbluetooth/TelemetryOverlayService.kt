@@ -9,12 +9,12 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -22,6 +22,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -40,15 +41,23 @@ class TelemetryOverlayService : Service() {
   private lateinit var pill: LinearLayout
   private lateinit var speed: TextView
   private lateinit var unit: TextView
-  private lateinit var gear: TextView
+  private lateinit var star: TextView
+  private lateinit var rpmLabel: TextView
+  private lateinit var heart: TextView
+  private lateinit var waiting: TextView
+  private val position by lazy { getSharedPreferences("hud_position", MODE_PRIVATE) }
   private lateinit var dot: TextView
   private lateinit var timer: TextView
   private lateinit var rpmBar: ProgressBar
   private lateinit var coolant: TextView
   private lateinit var accel: TextView
-  private val copper = Color.parseColor("#E87A24")
-  private val crimson = Color.parseColor("#EF4444")
-  private val muted = Color.parseColor("#AEB6C3")
+  private val cyan = Color.parseColor("#38BDF8")
+  private val crimson = Color.parseColor("#F43F5E")
+  private val green = Color.parseColor("#22C55E")
+  private val yellow = Color.parseColor("#FACC15")
+  private val muted = Color.parseColor("#A0AABF")
+  private val border = Color.parseColor("#242B3A")
+  private val primary = Color.parseColor("#F4F6FA")
 
   // React Native timers can stop while another app is in front. Keep OBD polling
   // and the preview clock alive when the ride service isn't already driving them.
@@ -83,8 +92,8 @@ class TelemetryOverlayService : Service() {
       PixelFormat.TRANSLUCENT
     ).apply {
       gravity = Gravity.TOP or Gravity.LEFT
-      x = dp(16)
-      y = dp(96)
+      x = position.getInt("x", dp(16))
+      y = position.getInt("y", dp(96))
     }
     pill = buildPill()
     try {
@@ -145,7 +154,7 @@ class TelemetryOverlayService : Service() {
       "Floating Telemetry HUD",
       NotificationManager.IMPORTANCE_LOW
     ).apply {
-      description = "Keeps the floating speed, gear, and RPM overlay active over navigation apps."
+      description = "Keeps the floating speed and RPM overlay active over navigation apps."
       setShowBadge(false)
     }
     manager.createNotificationChannel(channel)
@@ -166,6 +175,7 @@ class TelemetryOverlayService : Service() {
       Notification.Builder(this)
     }
     return builder
+      .setColor(cyan)
       .setContentTitle("Dicey Wheels HUD Active")
       .setContentText("Floating telemetry overlay running")
       .setSmallIcon(iconRes)
@@ -178,7 +188,7 @@ class TelemetryOverlayService : Service() {
 
   private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
-  private fun label(value: String, sp: Int, color: Int = Color.WHITE) = TextView(this).apply {
+  private fun label(value: String, sp: Int, color: Int = primary) = TextView(this).apply {
     text = value
     textSize = sp.toFloat()
     setTextColor(color)
@@ -194,62 +204,84 @@ class TelemetryOverlayService : Service() {
   }
 
   private fun buildPill(): LinearLayout {
-    speed = label("—", 29).apply { minWidth = dp(52) }
+    speed = label("—", 29).apply { minWidth = dp(54) }
     unit = label("km/h", 11, muted)
-    gear = label("G —", 15, copper).apply {
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#24E87A24"))
-        cornerRadius = dp(8).toFloat()
+    waiting = label("Ⅱ Waiting for bike", 13, yellow).apply { visibility = View.GONE }
+    dot = label("●", 12, muted)
+    timer = label("00:00", 12)
+    star = label("★", 28, muted).apply {
+      contentDescription = "Mark highlight"
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        onHighlightCallback?.invoke()
       }
-      setPadding(dp(7), dp(4), dp(7), dp(4))
+      isEnabled = false
     }
-    dot = label("●", 11, muted)
-    timer = label("00:00", 13)
-    val close = label("×", 23, muted).apply {
+    val close = label("×", 24, muted).apply {
       contentDescription = "Close telemetry"
       setOnClickListener { stopSelf() }
     }
-    val mainRow = row().apply {
-      addView(speed)
-      addView(unit)
-      addView(gear, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-        setMargins(dp(10), 0, dp(10), 0)
+    val body = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      addView(row().apply {
+        addView(speed)
+        addView(unit)
+        addView(waiting)
       })
-      addView(dot, dp(16), WRAP_CONTENT)
-      addView(timer)
-      addView(close, dp(36), dp(40))
+      addView(row().apply {
+        addView(dot, dp(20), WRAP_CONTENT)
+        addView(timer)
+      })
+    }
+    val mainRow = row().apply {
+      addView(body, LinearLayout.LayoutParams(0, dp(64), 1f))
+      addView(star, dp(64), dp(64))
+      addView(close, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
     }
     rpmBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-      progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
-      progressTintList = ColorStateList.valueOf(copper)
+      setBackgroundColor(border)
+      progressDrawable = ClipDrawable(
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(cyan, cyan, cyan, crimson)),
+        Gravity.LEFT, ClipDrawable.HORIZONTAL
+      )
+      contentDescription = "Engine speed"
     }
+    rpmLabel = label("— RPM", 13, cyan)
     coolant = label("—", 13)
     accel = label("—", 13)
-    val open = label("Open App", 13, copper).apply {
+    heart = label("", 13, Color.parseColor("#FB7185")).apply { visibility = View.GONE }
+    val open = label("Open App", 14, cyan).apply {
       setOnClickListener {
         packageManager.getLaunchIntentForPackage(packageName)?.let {
           startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         }
       }
     }
-    val details = row().apply {
+    val details = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
       visibility = View.GONE
-      addView(coolant, LinearLayout.LayoutParams(0, dp(38), 1f))
-      addView(accel, LinearLayout.LayoutParams(0, dp(38), 1f))
-      addView(open, LinearLayout.LayoutParams(0, dp(38), 1f))
+      setBackgroundColor(Color.parseColor("#E6080A0F"))
+      addView(row().apply {
+        addView(rpmLabel, LinearLayout.LayoutParams(0, dp(36), 1f))
+        addView(heart, LinearLayout.LayoutParams(0, dp(36), 1f))
+      })
+      addView(row().apply {
+        addView(coolant, LinearLayout.LayoutParams(0, dp(32), 1f))
+        addView(accel, LinearLayout.LayoutParams(0, dp(32), 1f))
+      })
+      addView(open, MATCH_PARENT, dp(48))
     }
     return LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      setPadding(dp(10), dp(4), dp(6), dp(9))
+      setPadding(dp(10), dp(2), dp(10), dp(10))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#E6101319"))
-        setStroke(dp(1), Color.parseColor("#33E87A24"))
+        setColor(Color.parseColor("#F211141C"))
+        setStroke(dp(1), border)
         cornerRadius = dp(18).toFloat()
       }
-      addView(mainRow)
-      addView(rpmBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(4)).apply {
-        setMargins(dp(5), dp(1), dp(9), 0)
-      })
+      addView(mainRow, dp(282), WRAP_CONTENT)
+      addView(rpmBar, MATCH_PARENT, dp(4))
       addView(details, MATCH_PARENT, WRAP_CONTENT)
       setOnClickListener {
         details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -282,7 +314,9 @@ class TelemetryOverlayService : Service() {
           if (dx * dx + dy * dy > slop * slop) dragged = true
           if (dragged) moveTo(startX + dx.roundToInt(), startY + dy.roundToInt())
         }
-        MotionEvent.ACTION_UP -> if (!dragged) view.performClick()
+        MotionEvent.ACTION_UP -> if (!dragged) view.performClick() else {
+          position.edit().putInt("x", params.x).putInt("y", params.y).apply()
+        }
         MotionEvent.ACTION_CANCEL -> dragged = false
       }
       return true
@@ -317,22 +351,40 @@ class TelemetryOverlayService : Service() {
   private fun render(data: Map<String, Any?>) {
     speed.text = data["speedText"] as? String ?: "—"
     unit.text = data["speedUnit"] as? String ?: "km/h"
-    gear.text = "G ${data["gearText"] ?: "—"}"
-    val paused = data["autoPaused"] == true || data["durationText"] == "PAUSED"
-    timer.text = if (paused) "PAUSED" else data["durationText"] as? String ?: "00:00"
+    val auto = data["autoPaused"] == true
+    val paused = auto || data["manualPaused"] == true
+    val recording = data["recording"] == true && !paused
+    waiting.visibility = if (auto) View.VISIBLE else View.GONE
+    speed.visibility = if (auto) View.GONE else View.VISIBLE
+    unit.visibility = speed.visibility
+    timer.text = data["durationText"] as? String ?: "00:00"
+    dot.text = if (paused) "Ⅱ" else "●"
     dot.setTextColor(when {
-      paused -> copper
-      data["recording"] == true -> crimson
-      data["connected"] == true -> Color.parseColor("#34D399")
+      paused -> yellow
+      recording -> crimson
+      data["connected"] == true -> green
       else -> muted
     })
+    star.isEnabled = recording
+    star.setTextColor(if (recording) cyan else border)
+    star.contentDescription = "Mark highlight, ${data["highlightCount"] ?: 0} saved"
     val rpm = (data["rpm"] as? Number)?.toInt() ?: 0
     val shift = (data["shiftLightRpm"] as? Number)?.toInt() ?: 8500
     rpmBar.max = (data["redlineRpm"] as? Number)?.toInt() ?: 9500
-    rpmBar.progressTintList = ColorStateList.valueOf(if (rpm >= shift) crimson else copper)
+    rpmLabel.text = "${data["rpmText"] ?: "—"} RPM"
+    rpmLabel.setTextColor(if (rpm >= shift) crimson else cyan)
     rpmBar.progress = rpm
     coolant.text = data["coolantText"] as? String ?: "—"
-    accel.text = data["accelText"] as? String ?: "—"
+    val acceleration = data["accelText"] as? String ?: "—"
+    accel.text = acceleration
+    accel.setTextColor(when {
+      acceleration.startsWith("-") -> crimson
+      acceleration.startsWith("+") -> green
+      else -> primary
+    })
+    val hr = data["hrText"] as? String
+    heart.visibility = if (hr.isNullOrBlank()) View.GONE else View.VISIBLE
+    heart.text = "♥ $hr bpm"
   }
 
   companion object {
@@ -341,6 +393,7 @@ class TelemetryOverlayService : Service() {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var instance: TelemetryOverlayService? = null
     @Volatile var onPulseCallback: ((Long, Boolean) -> Unit)? = null
+    @Volatile var onHighlightCallback: (() -> Unit)? = null
     @Volatile var onClosedCallback: (() -> Unit)? = null
     val isVisible: Boolean get() = instance != null
 

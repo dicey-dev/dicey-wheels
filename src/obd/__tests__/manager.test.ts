@@ -1,5 +1,5 @@
 import { SCRAMBLER_400X_PROFILE as bike } from '@/config/bikeProfile';
-import { estimateGear, expectedRpmForGear } from '@/telemetry/gearEstimator';
+import { expectedRpmForGear } from '@/telemetry/gearEstimator';
 import ObdBluetooth, { type ObdBluetoothModule } from '@modules/obd-bluetooth';
 import type { BluetoothDeviceInfo, ObdConnectionState, ObdSnapshot } from '@/types';
 import { Elm327, ObdManager, VirtualScramblerTransport } from '..';
@@ -85,8 +85,9 @@ test('manager publishes immutable snapshots, extrema and a bounded command log, 
   expect(await manager.readDtcs()).toEqual([]);
   expect(await manager.clearDtcs()).toBe(true);
   await jest.advanceTimersByTimeAsync(6000);
-  expect(readings[0].rpm).toBe(1450);
-  expect(readings[0].rawReadings['010C'].maxSeen).toBe(1450);
+  expect(readings[0]).toMatchObject({ connected: true, rpm: null, speedKmh: null });
+  expect(readings[1].rpm).toBe(1450);
+  expect(readings[1].rawReadings['010C'].maxSeen).toBe(1450);
   const { minSeen, maxSeen } = manager.getSnapshot().rawReadings['010C'];
   expect(minSeen).toBe(bike.idleRpm);
   expect(maxSeen).toBe(Math.max(...readings.map(s => s.rpm ?? 0)));
@@ -262,7 +263,7 @@ test('simulated ECU follows all six factory ratios during the sprint', async () 
     jest.setSystemTime(ms);
     const rpm = (await elm.readPid('010C'))!.numericValue;
     const speed = sim.getSimulatedGps().speedKmh!;
-    const gear = estimateGear(rpm, speed, bike);
+    const gear = bike.gearRatios.findIndex((_, i) => Math.abs(rpm! - expectedRpmForGear(speed, i + 1, bike)) < 0.5) + 1;
     gears.add(gear);
     expect(rpm).toBeCloseTo(expectedRpmForGear(speed, gear!, bike), 0);
   }

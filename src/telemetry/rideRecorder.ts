@@ -11,8 +11,9 @@ import type {
   TelemetrySample,
 } from '@/types';
 import { DEFAULT_APP_SETTINGS, SCRAMBLER_400X_PROFILE } from '@/config/bikeProfile';
-import { buildRoutePreview, computeRideStats, createEmptyRideStats } from './rideStats';
+import { buildRoutePreview, computeRideStats, createEmptyRideStats, type RidePause } from './rideStats';
 import { SensorFusionEngine } from './sensorFusion';
+import type { WatchBatch } from './watchMetrics';
 
 export type RideRecorderState = 'idle' | 'recording' | 'paused';
 
@@ -35,9 +36,7 @@ export interface StartRideOptions {
   bikeProfile?: BikeProfile;
   calibration?: CalibrationOffsets;
   autoPauseEnabled?: boolean;
-  autoPauseSpeedKmh?: number;
-  autoPauseDelaySec?: number;
-  riderWeightKg?: number;
+  obdConnected?: boolean;
   isDemo?: boolean;
   rideId?: string;
   nowMs?: number;
@@ -75,15 +74,9 @@ export class RideRecorder {
 
   private state: RideRecorderState = 'idle';
   private pauseReason: PauseReason = null;
-  private hasMovedOnce = false;
-  private stationarySinceMs: number | null = null;
-  private movingTicks = 0;
-  private autoPause = {
-    enabled: DEFAULT_APP_SETTINGS.autoPauseEnabled,
-    speedKmh: DEFAULT_APP_SETTINGS.autoPauseSpeedKmh,
-    delaySec: DEFAULT_APP_SETTINGS.autoPauseDelaySec,
-  };
-  private riderWeightKg = DEFAULT_APP_SETTINGS.riderWeightKg;
+  private pauseEvents: RidePause[] = [];
+  private obdConnected = false;
+  private autoPauseEnabled = DEFAULT_APP_SETTINGS.autoPauseEnabled;
   private starting = false;
   private stopping: Promise<RideDetail | null> | null = null;
   private ride: RideSummary | null = null;
@@ -130,15 +123,11 @@ export class RideRecorder {
       await this.store.createRide(ride);
 
       this.ride = ride;
-      this.riderWeightKg = options.riderWeightKg ?? DEFAULT_APP_SETTINGS.riderWeightKg;
       this.engine = new SensorFusionEngine(bike, ride.id, options.calibration);
       this.pauseReason = null;
-      this.hasMovedOnce = false;
-      this.setAutoPauseConfig({
-        enabled: options.autoPauseEnabled ?? DEFAULT_APP_SETTINGS.autoPauseEnabled,
-        speedKmh: options.autoPauseSpeedKmh ?? DEFAULT_APP_SETTINGS.autoPauseSpeedKmh,
-        delaySec: options.autoPauseDelaySec ?? DEFAULT_APP_SETTINGS.autoPauseDelaySec,
-      });
+      this.pauseEvents = [];
+      this.obdConnected = options.obdConnected ?? false;
+      this.autoPauseEnabled = options.autoPauseEnabled ?? DEFAULT_APP_SETTINGS.autoPauseEnabled;
       this.engine.start(ride.id, startedAt);
       this.samples = [];
       this.pending = [];
@@ -153,14 +142,10 @@ export class RideRecorder {
 
   setCalibration(calibration: CalibrationOffsets): void {
     this.engine?.setCalibration(calibration);
-    this.stationarySinceMs = null;
-    this.movingTicks = 0;
   }
 
-  setAutoPauseConfig(config: { enabled: boolean; speedKmh: number; delaySec: number }): void {
-    this.autoPause = { ...config };
-    this.stationarySinceMs = null;
-    this.movingTicks = 0;
+  setAutoPauseConfig(config: { enabled: boolean }): void {
+    this.autoPauseEnabled = config.enabled;
     if (!config.enabled && this.pauseReason === 'auto') this.resumeRide();
   }
 
@@ -168,36 +153,65 @@ export class RideRecorder {
     return this.pauseReason;
   }
 
-  /** Feed fast polls between recording ticks, excluding all paused movement. */
-  updateObd(obd: ObdSnapshot | null): void {
+  /** Handle the adapter edge immediately, independently of the slower recorder heartbeat. */
+  updateObd(obd: ObdSnapshot | null, nowMs = obd?.timestamp ?? Date.now()): void {
+    if (this.state === 'idle' || this.stopping) return;
+    const connected = obd?.connected === true;
+    const changed = connected !== this.obdConnected;
+    this.obdConnected = connected;
+    if (changed && this.autoPauseEnabled) {
+      if (!connected && this.state === 'recording') {
+        this.pause('auto', nowMs);
+        void this.flushInBackground(nowMs);
+      } else if (connected && this.pauseReason === 'auto') {
+        this.resumeRide(nowMs);
+      }
+    }
     if (this.state === 'recording') this.engine?.updateObd(obd);
   }
 
-  private pause(reason: 'auto' | 'manual', nowMs: number): void {
-    if (this.state === 'recording') this.engine?.pause(nowMs);
+  stayPaused(nowMs = Date.now()): void {
+    if (this.pauseReason !== 'auto' || this.stopping) return;
+    this.pauseReason = 'manual';
+    const event = this.pauseEvents[this.pauseEvents.length - 1];
+    if (event) event.stayedPausedAt = nowMs;
+    this.statsCache = null;
+  }
+
+  private pause(reason: 'auto' | 'manual', nowMs: number, finishing = false): void {
+    if (this.state === 'recording' && this.engine) {
+      // Preserve a star tapped in the last fraction of a second before pause/finish.
+      if (this.engine.hasPendingHighlight) this.captureSample(this.engine, nowMs);
+      this.engine.pause(nowMs);
+      if (!finishing) {
+        this.pauseEvents.push({ reason, startedAt: nowMs, elapsedMs: this.engine.activeDurationMs, resumedAt: null });
+      }
+      this.statsCache = null;
+    }
     this.pauseReason = reason;
     this.state = 'paused';
-    this.stationarySinceMs = null;
-    this.movingTicks = 0;
   }
 
   async pauseRide(nowMs: number = Date.now()): Promise<void> {
     if (this.state === 'idle' || this.stopping) return;
-    this.pause('manual', nowMs);
+    if (this.pauseReason === 'auto') this.stayPaused(nowMs);
+    else this.pause('manual', nowMs);
     await this.flushInBackground(nowMs);
   }
 
   resumeRide(nowMs: number = Date.now()): void {
     if (this.state !== 'paused' || this.stopping) return;
+    const event = this.pauseEvents[this.pauseEvents.length - 1];
+    if (event && event.resumedAt === null) event.resumedAt = nowMs;
+    this.statsCache = null;
     this.engine?.resume(nowMs);
-    this.movingTicks = 0;
     this.pauseReason = null;
     this.state = 'recording';
   }
 
   /** Coalesce taps within a tick. Count only samples actually recorded. */
   markHighlight(): void {
-    if (this.state !== 'idle' && !this.stopping) this.engine?.markNextSampleHighlight();
+    if (this.state === 'recording' && !this.stopping) this.engine?.markNextSampleHighlight();
   }
 
   /** Fuses and stores one sample. Returns null (and records nothing) unless recording. */
@@ -206,46 +220,35 @@ export class RideRecorder {
     gps: GpsSample | null,
     imu: ImuSample | null,
     nowMs: number = Date.now(),
-    heartRateBpm?: number | null,
-    heartRateTimestampMs = nowMs
+    heartRateBpm?: number | null | WatchBatch,
+    heartRateTimestampMs = nowMs,
+    rrIntervalsMs: readonly number[] = []
   ): TelemetrySample | null {
-    if (this.state === 'idle' || this.pauseReason === 'manual' || this.stopping || !this.engine) return null;
-
-    this.engine.updateObd(obd);
+    this.updateObd(obd, nowMs);
+    if (this.state !== 'recording' || this.stopping || !this.engine) return null;
     this.engine.updateGps(gps);
     this.engine.updateImu(imu);
-    if (heartRateBpm !== undefined) this.engine.updateHeartRate(heartRateBpm, heartRateTimestampMs);
-    const { enabled, speedKmh, delaySec } = this.autoPause;
-    const resumeSpeed = Math.max(5, speedKmh + 2);
-    const measuredSpeed = this.engine.currentMeasuredSpeedKmh(nowMs);
-    if (this.pauseReason === 'auto') {
-      this.movingTicks =
-        measuredSpeed !== null && measuredSpeed >= resumeSpeed ? this.movingTicks + 1 : 0;
-      if (this.movingTicks < 2) return null;
-      this.resumeRide(nowMs);
+    const batch = heartRateBpm && typeof heartRateBpm === 'object' ? heartRateBpm : undefined;
+    if (typeof heartRateBpm === 'number' || heartRateBpm === null) {
+      this.engine.updateHeartRate(heartRateBpm, heartRateTimestampMs, rrIntervalsMs);
     }
-
-    const sample = this.engine.tick(nowMs);
-    this.samples.push(sample);
-    this.pending.push(sample);
-
-    if (measuredSpeed !== null && sample.speedKmh >= resumeSpeed) this.hasMovedOnce = true;
-    if (enabled && this.hasMovedOnce && measuredSpeed !== null && sample.speedKmh < speedKmh) {
-      this.stationarySinceMs ??= nowMs;
-      if (nowMs - this.stationarySinceMs >= delaySec * 1000) this.pause('auto', nowMs);
-    } else {
-      this.stationarySinceMs = null;
-    }
+    const sample = this.captureSample(this.engine, nowMs, batch);
 
     const sinceFlush = nowMs - this.lastFlushMs;
     if (
-      this.state === 'paused' ||
       this.pending.length >= this.flushEverySamples ||
       sinceFlush >= this.flushIntervalMs ||
       sinceFlush < 0
     ) {
       void this.flushInBackground(nowMs);
     }
+    return sample;
+  }
+
+  private captureSample(engine: SensorFusionEngine, nowMs: number, batch?: WatchBatch): TelemetrySample {
+    const sample = engine.tick(nowMs, batch);
+    this.samples.push(sample);
+    this.pending.push(sample);
     return sample;
   }
 
@@ -279,7 +282,10 @@ export class RideRecorder {
     if (this.statsCache?.sampleCount !== this.samples.length) {
       this.statsCache = {
         sampleCount: this.samples.length,
-        stats: computeRideStats(this.samples, this.riderWeightKg),
+        stats: computeRideStats(this.samples, {
+          activeDurationMs: this.engine?.activeDurationMs,
+          pauseEvents: this.pauseEvents,
+        }),
       };
     }
     return this.statsCache.stats;
@@ -291,17 +297,18 @@ export class RideRecorder {
   ): Promise<RideDetail | null> {
     const ride = this.ride;
     if (!ride) return null;
-    this.pause('manual', nowMs);
+    this.pause('manual', nowMs, true);
 
     await this.flush();
 
     const samples = this.samples;
-    const stats = computeRideStats(samples, this.riderWeightKg);
+    const stats = this.getLiveStats();
     const routePreview = buildRoutePreview(samples);
     const title = titleOverride?.trim() || ride.title;
     await this.store.finalizeRide(ride.id, nowMs, stats, routePreview, title);
 
     this.state = 'idle';
+    this.pauseEvents = [];
     this.pauseReason = null;
     this.ride = null;
     this.engine = null;

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import ObdBluetooth, { isAvailable } from '@modules/obd-bluetooth';
 import { computeHeartRateZone } from '@/config/bikeProfile';
-import { HEART_RATE_FRESH_MS, isHeartRate, simulatedWatchBpm } from '@/telemetry/watchMetrics';
+import { WatchWindow } from '@/telemetry/watchMetrics';
+import { SimulatedWatch } from '@/obd/simulator';
 import type { AppSettings, ObdSnapshot, WatchConnectionState, WatchDeviceInfo } from '@/types';
 
 const DEMO_WATCH: WatchDeviceInfo = {
@@ -12,11 +13,6 @@ const DEMO_WATCH: WatchDeviceInfo = {
   batteryPct: 92,
   isSimulator: true,
 };
-
-interface Reading {
-  bpm: number;
-  timestamp: number;
-}
 
 export function useWatch(
   ready: boolean,
@@ -30,7 +26,10 @@ export function useWatch(
   const [heartRateBpm, setHeartRate] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [discoveredWatches, setDiscovered] = useState<WatchDeviceInfo[]>([]);
-  const reading = useRef<Reading | null>(null);
+  const readings = useRef(new WatchWindow());
+  const simulatedWatch = useRef(new SimulatedWatch());
+  const [hrvRrMs, setHrvRrMs] = useState<number | null>(null);
+  const [hasRrData, setHasRrData] = useState(false);
   const device = useRef<WatchDeviceInfo | null>(null);
   const scan = useRef<WatchDeviceInfo[] | null>(null);
   const generation = useRef(0);
@@ -38,7 +37,10 @@ export function useWatch(
 
   const select = useCallback((next: WatchDeviceInfo | null, state: WatchConnectionState) => {
     device.current = next;
-    reading.current = null;
+    readings.current = new WatchWindow();
+    simulatedWatch.current = new SimulatedWatch();
+    setHasRrData(false);
+    setHrvRrMs(null);
     setHeartRate(null);
     setWatchDevice(next);
     setConnection(state);
@@ -58,9 +60,9 @@ export function useWatch(
         select(null, event.state);
       }
     });
-    const hr = ObdBluetooth.addListener('onHeartRate', ({ bpm, timestamp }) => {
-      if (!device.current || device.current.isSimulator || !isHeartRate(bpm)) return;
-      reading.current = { bpm, timestamp };
+    const hr = ObdBluetooth.addListener('onWatchHeartRate', packet => {
+      if (!device.current || device.current.isSimulator) return;
+      readings.current.push(packet);
     });
     const battery = ObdBluetooth.addListener('onWatchBattery', ({ pct }) => {
       if (!device.current || device.current.isSimulator) return;
@@ -204,21 +206,27 @@ export function useWatch(
   }, [ready, simulator, autoConnectWatch, lastWatchId, lastWatchName, connectWatch]);
 
   // Sample on the existing ride heartbeat, including when background JS timers are throttled.
-  const readHeartRate = useCallback((now: number, obd: ObdSnapshot | null, lean: number) => {
-    if (device.current?.isSimulator) {
-      reading.current = obd?.transport === 'simulator' ? {
-        bpm: simulatedWatchBpm(obd.speedKmh ?? 0, obd.rpm, lean, now, reading.current?.bpm ?? null),
-        timestamp: now,
-      } : null;
+  const clearWatchBeats = useCallback(() => {
+    readings.current.clearBeats();
+    simulatedWatch.current = new SimulatedWatch();
+  }, []);
+
+  const readHeartRate = useCallback((now: number, obd: ObdSnapshot | null) => {
+    if (device.current?.isSimulator && obd?.transport === 'simulator') {
+      readings.current.push(simulatedWatch.current.read(now, obd.speedKmh ?? 0, obd.rpm, obd.throttlePct));
     }
-    const value = reading.current;
-    const fresh = value && now >= value.timestamp && now - value.timestamp <= HEART_RATE_FRESH_MS ? value : null;
+    const fresh = readings.current.read(now);
     setHeartRate(fresh?.bpm ?? null);
+    setHrvRrMs(fresh?.rrIntervalsMs.at(-1) ?? null);
+    setHasRrData(readings.current.hasRrData);
     return fresh;
   }, []);
 
   return {
     readHeartRate,
+    clearWatchBeats,
+    hrvRrMs,
+    hasRrData,
     watchState: scanning ? 'scanning' as const : connection,
     watchDevice,
     heartRateBpm,
