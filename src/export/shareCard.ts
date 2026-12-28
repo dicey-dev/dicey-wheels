@@ -1,0 +1,324 @@
+import {
+  convertDistance,
+  convertElevation,
+  convertSpeed,
+  distanceUnitLabel,
+  elevationUnitLabel,
+  formatDuration,
+  speedUnitLabel,
+} from '@/config/bikeProfile';
+import { getMetricColor, getMetricValue } from '@/components/map/heatmapUtils';
+import { hasMeasuredObdSpeed, hasValidPosition } from '@/telemetry/rideStats';
+import type { RideDetail, TelemetrySample, UnitSystem } from '@/types';
+
+export type ShareCardFormat = 'ig_story' | 'x_post';
+export type ShareCardStyle = 'obsidian' | 'photo' | 'transparent';
+export type ShareRouteColorMode = 'heatmap' | 'cyan' | 'white';
+
+export interface ShareCardOptions {
+  format: ShareCardFormat;
+  style: ShareCardStyle;
+  routeColorMode: ShareRouteColorMode;
+  units: UnitSystem;
+  hideTopSpeed: boolean;
+  showHeartRate: boolean;
+  showDynamics: boolean;
+  backgroundPhotoUri?: string | null;
+}
+
+export interface ShareRoutePoint {
+  /** Aspect-preserving normalized coordinates within [0, 1]. */
+  x: number;
+  y: number;
+  color: string;
+  segment: number;
+  highlight: boolean;
+}
+
+export interface ShareCardStat {
+  key: string;
+  label: string;
+  value: string;
+  unit?: string;
+  accentColor?: string;
+}
+
+export interface ShareCardSpec {
+  format: ShareCardFormat;
+  style: ShareCardStyle;
+  width: number;
+  height: number;
+  title: string;
+  dateLabel: string;
+  bikeLabel: string;
+  brandLabel: string;
+  isSimulated: boolean;
+  backgroundPhotoUri: string | null;
+  routeAspect: number;
+  routePoints: ShareRoutePoint[];
+  stats: ShareCardStat[];
+  secondaryPills: ShareCardStat[];
+  caption: string;
+}
+
+const ROUTE_CYAN = '#38BDF8';
+const ROUTE_WHITE = '#F8FAFC';
+const COLOR_ACCENT = '#38BDF8';
+const COLOR_GREEN = '#22C55E';
+const COLOR_RED = '#F43F5E';
+const COLOR_HR = '#FB7185';
+const MAX_ROUTE_POINTS = 240;
+
+const dateFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+export function formatShareDate(timestamp: number): string {
+  return dateFormatter.format(new Date(timestamp));
+}
+
+export function buildNormalizedRoute(
+  samples: TelemetrySample[],
+  colorMode: ShareRouteColorMode,
+  hasSpeed: boolean,
+  maxPoints = MAX_ROUTE_POINTS
+): { points: ShareRoutePoint[]; aspect: number } {
+  type PositionedSample = TelemetrySample & { latitude: number; longitude: number };
+  const valid = samples.filter((s): s is PositionedSample => hasValidPosition(s));
+  if (valid.length === 0) {
+    return { points: [], aspect: 1 };
+  }
+
+  let selected: PositionedSample[];
+  if (valid.length <= maxPoints) {
+    selected = valid;
+  } else {
+    const stride = (valid.length - 1) / (maxPoints - 1);
+    const keep = new Set<number>([0, valid.length - 1]);
+    for (let i = 0; i < maxPoints; i++) {
+      keep.add(Math.round(i * stride));
+    }
+    for (let i = 0; i < valid.length; i++) {
+      if (valid[i].isHighlight) keep.add(i);
+      if (i > 0 && (valid[i].segmentIndex ?? 0) !== (valid[i - 1].segmentIndex ?? 0)) {
+        keep.add(i - 1);
+        keep.add(i);
+      }
+    }
+    selected = [...keep].sort((a, b) => a - b).map((idx) => valid[idx]);
+  }
+
+  const midLat =
+    selected.reduce((sum, s) => sum + s.latitude, 0) / selected.length;
+  const cosLat = Math.max(0.1, Math.cos((midLat * Math.PI) / 180));
+
+  const projected = selected.map((s) => ({
+    sample: s,
+    px: s.longitude * cosLat,
+    py: -s.latitude,
+  }));
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of projected) {
+    if (p.px < minX) minX = p.px;
+    if (p.px > maxX) maxX = p.px;
+    if (p.py < minY) minY = p.py;
+    if (p.py > maxY) maxY = p.py;
+  }
+
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const maxSpan = Math.max(spanX, spanY, 1e-6);
+  const padX = (maxSpan - spanX) / 2;
+  const padY = (maxSpan - spanY) / 2;
+  const aspect = spanY > 1e-6 ? Math.max(0.35, Math.min(2.8, spanX / spanY)) : 1;
+
+  const effectiveMode: ShareRouteColorMode =
+    colorMode === 'heatmap' && !hasSpeed ? 'cyan' : colorMode;
+
+  const points: ShareRoutePoint[] = projected.map(({ sample, px, py }) => {
+    let color = ROUTE_CYAN;
+    if (effectiveMode === 'white') {
+      color = ROUTE_WHITE;
+    } else if (effectiveMode === 'heatmap') {
+      const speed = getMetricValue(sample, 'speed');
+      color = speed !== null ? getMetricColor(speed, 'speed') : ROUTE_CYAN;
+    }
+    return {
+      x: (px - minX + padX) / maxSpan,
+      y: (py - minY + padY) / maxSpan,
+      color,
+      segment: sample.segmentIndex ?? 0,
+      highlight: sample.isHighlight === true,
+    };
+  });
+
+  return { points, aspect };
+}
+
+export function buildXPostCaption(
+  ride: RideDetail,
+  options: Pick<ShareCardOptions, 'units' | 'hideTopSpeed' | 'showHeartRate'>
+): string {
+  const { stats } = ride;
+  const { units, hideTopSpeed, showHeartRate } = options;
+  const hasSpeed = hasMeasuredObdSpeed(stats);
+
+  const parts: string[] = [
+    `${convertDistance(stats.distanceKm, units).toFixed(1)} ${distanceUnitLabel(units)}`,
+    formatDuration(stats.durationMs),
+  ];
+
+  if (hasSpeed) {
+    if (!hideTopSpeed) {
+      parts.push(`${Math.round(convertSpeed(stats.topSpeedKmh, units))} ${speedUnitLabel(units)} top`);
+    } else {
+      parts.push(`${Math.round(convertSpeed(stats.avgSpeedKmh, units))} ${speedUnitLabel(units)} avg`);
+    }
+  } else if (stats.minAltitudeM !== null && stats.elevationGainM >= 10) {
+    parts.push(`+${Math.round(convertElevation(stats.elevationGainM, units))} ${elevationUnitLabel(units)} elev`);
+  }
+
+  if (showHeartRate && stats.maxHeartRateBpm != null) {
+    parts.push(`${Math.round(stats.maxHeartRateBpm)} bpm max`);
+  }
+
+  const bikeSuffix = ride.bikeName ? ` on ${ride.bikeName}` : '';
+  return `${ride.title} — ${parts.join(' · ')}${bikeSuffix} #DiceyWheels`;
+}
+
+export function buildShareCardSpec(
+  ride: RideDetail,
+  options: ShareCardOptions
+): ShareCardSpec {
+  const { stats } = ride;
+  const { format, style, routeColorMode, units, hideTopSpeed, showHeartRate, showDynamics } = options;
+  const hasSpeed = hasMeasuredObdSpeed(stats);
+
+  const width = format === 'ig_story' ? 1080 : 1200;
+  const height = format === 'ig_story' ? 1920 : 675;
+
+  const { points: routePoints, aspect: routeAspect } = buildNormalizedRoute(
+    ride.samples,
+    routeColorMode,
+    hasSpeed
+  );
+
+  const primaryStats: ShareCardStat[] = [
+    {
+      key: 'distance',
+      label: 'DISTANCE',
+      value: convertDistance(stats.distanceKm, units).toFixed(1),
+      unit: distanceUnitLabel(units),
+    },
+    {
+      key: 'duration',
+      label: 'TIME',
+      value: formatDuration(stats.durationMs),
+    },
+  ];
+
+  if (hasSpeed && !hideTopSpeed) {
+    primaryStats.push({
+      key: 'topSpeed',
+      label: 'TOP SPEED',
+      value: Math.round(convertSpeed(stats.topSpeedKmh, units)).toString(),
+      unit: speedUnitLabel(units),
+      accentColor: COLOR_ACCENT,
+    });
+  }
+
+  if (hasSpeed) {
+    primaryStats.push({
+      key: 'avgSpeed',
+      label: 'AVG SPEED',
+      value: Math.round(convertSpeed(stats.avgSpeedKmh, units)).toString(),
+      unit: speedUnitLabel(units),
+    });
+  }
+
+  if (stats.minAltitudeM !== null && stats.elevationGainM >= 5 && primaryStats.length < 4) {
+    primaryStats.push({
+      key: 'elevGain',
+      label: 'ELEV GAIN',
+      value: `+${Math.round(convertElevation(stats.elevationGainM, units))}`,
+      unit: elevationUnitLabel(units),
+    });
+  }
+
+  if (showHeartRate && stats.maxHeartRateBpm != null && primaryStats.length < 4) {
+    primaryStats.push({
+      key: 'maxHr',
+      label: 'MAX HR',
+      value: Math.round(stats.maxHeartRateBpm).toString(),
+      unit: 'bpm',
+      accentColor: COLOR_HR,
+    });
+  }
+
+  const secondaryPills: ShareCardStat[] = [];
+  if (hasSpeed && showDynamics) {
+    if (stats.maxAccelG > 0.01) {
+      secondaryPills.push({
+        key: 'accel',
+        label: 'ACCEL',
+        value: `+${stats.maxAccelG.toFixed(2)}`,
+        unit: 'G',
+        accentColor: COLOR_GREEN,
+      });
+    }
+    if (stats.maxDecelG > 0.01) {
+      secondaryPills.push({
+        key: 'brake',
+        label: 'BRAKE',
+        value: `-${stats.maxDecelG.toFixed(2)}`,
+        unit: 'G',
+        accentColor: COLOR_RED,
+      });
+    }
+  }
+
+  if (showHeartRate && stats.avgHeartRateBpm != null) {
+    secondaryPills.push({
+      key: 'hr',
+      label: 'HR AVG / MAX',
+      value: `${Math.round(stats.avgHeartRateBpm)} / ${Math.round(stats.maxHeartRateBpm ?? stats.avgHeartRateBpm)}`,
+      unit: 'bpm',
+      accentColor: COLOR_HR,
+    });
+  }
+
+  if (stats.minAltitudeM !== null && stats.elevationGainM >= 5 && !primaryStats.some((s) => s.key === 'elevGain')) {
+    secondaryPills.push({
+      key: 'elev',
+      label: 'ELEV',
+      value: `+${Math.round(convertElevation(stats.elevationGainM, units))}`,
+      unit: elevationUnitLabel(units),
+    });
+  }
+
+  return {
+    format,
+    style,
+    width,
+    height,
+    title: ride.title.trim() || 'Motorcycle Ride',
+    dateLabel: formatShareDate(ride.startedAt),
+    bikeLabel: ride.bikeName || 'Triumph Scrambler 400X',
+    brandLabel: 'DICEY WHEELS',
+    isSimulated: Boolean(ride.isSample || ride.isDemo),
+    backgroundPhotoUri: style === 'photo' ? options.backgroundPhotoUri ?? null : null,
+    routeAspect,
+    routePoints,
+    stats: primaryStats,
+    secondaryPills: secondaryPills.slice(0, 3),
+    caption: buildXPostCaption(ride, { units, hideTopSpeed, showHeartRate }),
+  };
+}

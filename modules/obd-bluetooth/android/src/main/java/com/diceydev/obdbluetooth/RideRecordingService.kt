@@ -171,18 +171,7 @@ class RideRecordingService : Service() {
     checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
 
   private fun ensureNotificationChannel() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-    val manager = getSystemService(NotificationManager::class.java) ?: return
-    if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-    val channel = NotificationChannel(
-      CHANNEL_ID,
-      "Active Ride Recording",
-      NotificationManager.IMPORTANCE_LOW
-    ).apply {
-      description = "Keeps GPS and OBD-II telemetry recording while riding with the screen locked."
-      setShowBadge(false)
-    }
-    manager.createNotificationChannel(channel)
+    ensureChannels(this)
   }
 
   private fun watchAction(action: String, label: String, icon: Int): Notification.Action {
@@ -232,9 +221,10 @@ class RideRecordingService : Service() {
       )
     }
     val iconRes = applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_menu_compass
+    val channelId = if (watchMirror) WATCH_CHANNEL_ID else CHANNEL_ID
     @Suppress("DEPRECATION")
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      Notification.Builder(this, CHANNEL_ID)
+      Notification.Builder(this, channelId)
     } else {
       Notification.Builder(this)
     }
@@ -308,7 +298,42 @@ class RideRecordingService : Service() {
 
   companion object {
     const val CHANNEL_ID = "dicey_ride_recording"
+    const val WATCH_CHANNEL_ID = "dicey_watch_controls"
     const val NOTIFICATION_ID = 4001
+
+    /**
+     * Registers both channels on app launch so Dicey Wheels appears immediately in
+     * Android notification settings and Samsung Galaxy Wearable, and uses a silent
+     * IMPORTANCE_DEFAULT channel for Wear OS bridging (IMPORTANCE_LOW is suppressed on Watch 7).
+     */
+    fun ensureChannels(context: Context) {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+      val manager = context.getSystemService(NotificationManager::class.java) ?: return
+      if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+        val recording = NotificationChannel(
+          CHANNEL_ID,
+          "Active Ride Recording",
+          NotificationManager.IMPORTANCE_LOW
+        ).apply {
+          description = "Keeps GPS and OBD-II telemetry recording while riding with the screen locked."
+          setShowBadge(false)
+        }
+        manager.createNotificationChannel(recording)
+      }
+      if (manager.getNotificationChannel(WATCH_CHANNEL_ID) == null) {
+        val watch = NotificationChannel(
+          WATCH_CHANNEL_ID,
+          "Watch Ride Controls",
+          NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+          description = "Bridges live ride status and wrist actions (Pause, Highlight, Finish) to Galaxy Watch / Wear OS."
+          setSound(null, null)
+          enableVibration(false)
+          setShowBadge(false)
+        }
+        manager.createNotificationChannel(watch)
+      }
+    }
     private const val MIRROR_ID = 4002
     private const val EXTRA_SESSION = "rideSession"
     const val ACTION_WATCH_STAY_PAUSED = "com.diceydev.obdbluetooth.ACTION_WATCH_STAY_PAUSED"

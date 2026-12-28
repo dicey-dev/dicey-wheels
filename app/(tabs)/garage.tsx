@@ -80,7 +80,7 @@ export default function GarageScreen() {
           <AdvancedSection settings={settings} obdState={app.obdState} obdDevice={app.obdDevice}
             connectSimulator={app.connectSimulator} disconnectObd={app.disconnectObd} rideActive={rideActive} />
         </View>
-        <Text style={styles.footer}>Dicey Wheels · v0.3.0 Alpha</Text>
+        <Text style={styles.footer}>Dicey Wheels · v0.3.1 Alpha</Text>
       </ScrollView>
     </SafeAreaView>
   );
