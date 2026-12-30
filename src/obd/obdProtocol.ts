@@ -3,7 +3,7 @@ import { decodeDtcs } from './dtcCatalog';
 import { payloads } from './frames';
 import { decodeSupportedPidBitmask, mode01, parseObdHexResponse } from './pidRegistry';
 
-export interface ElmTransport {
+export interface ObdTransport {
   sendCommand(command: string, timeoutMs: number): Promise<string>;
   disconnect(): Promise<void>;
 }
@@ -30,8 +30,8 @@ function adapterText(raw: string, echo: string): string | null {
   return !text || /^(?:\?|NO DATA|ERROR|UNABLE TO CONNECT|STOPPED)/i.test(text) ? null : text;
 }
 
-export class Elm327 {
-  constructor(private readonly transport: Pick<ElmTransport, 'sendCommand'>) {}
+export class ObdProtocol {
+  constructor(private readonly transport: Pick<ObdTransport, 'sendCommand'>) {}
 
   sendCommand(command: string, timeoutMs = 1800): Promise<string> {
     return this.transport.sendCommand(command.trim().toUpperCase(), timeoutMs);
@@ -41,8 +41,8 @@ export class Elm327 {
     const adapterVersion = adapterText(await this.sendCommand('ATZ', 4000), 'ATZ');
     for (const cmd of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATST32', 'ATSP0']) {
       const reply = await this.sendCommand(cmd);
-      // Some clones lack adaptive timing and formatting options.
-      if (cmd === 'ATSP0' && !/OK/i.test(reply)) throw new Error('ELM327 protocol selection failed');
+      // Some adapters lack adaptive timing and formatting options.
+      if (cmd === 'ATSP0' && !/OK/i.test(reply)) throw new Error('OBD adapter protocol selection failed');
     }
     const supportedPids = await this.discoverSupportedPids();
     if (!supportedPids.length) throw new Error('No ECU response. Check the ignition and OBD adapter.');
@@ -98,7 +98,7 @@ export class Elm327 {
   }
 }
 
-const ELM_ERROR_RE =
+const ADAPTER_ERROR_RE =
   /\b(UNABLE TO CONNECT|BUS INIT(?:\.\.\.)?\s*ERROR|CAN ERROR|FB ERROR|DATA ERROR|BUFFER FULL|STOPPED|BUS BUSY|ACT ALERT|LV RESET|ERROR)\b|^\s*\?\s*$/;
 
 function assertValidDtcResponse(mode: '03' | '07', raw: string): void {
@@ -106,7 +106,7 @@ function assertValidDtcResponse(mode: '03' | '07', raw: string): void {
   if (!cleaned) {
     throw new Error(`No response from ECU reading DTCs (Mode ${mode})`);
   }
-  if (ELM_ERROR_RE.test(cleaned)) {
+  if (ADAPTER_ERROR_RE.test(cleaned)) {
     throw new Error(`Adapter/ECU communication error (Mode ${mode}): ${cleaned}`);
   }
   for (const rawLine of cleaned.split(/[\r\n]+/)) {

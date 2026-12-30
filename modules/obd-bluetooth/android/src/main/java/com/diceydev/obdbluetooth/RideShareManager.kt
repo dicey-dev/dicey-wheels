@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -15,141 +14,13 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
- * Handles direct Android sharing of rendered ride cards to Instagram Stories
- * (`com.instagram.share.ADD_TO_STORY`), X (`com.twitter.android`), the system share sheet,
+ * Handles native Android sharing of rendered ride cards via the system share sheet
  * and MediaStore gallery export.
  */
 object RideShareManager {
-  const val PACKAGE_INSTAGRAM = "com.instagram.android"
-  const val PACKAGE_X = "com.twitter.android"
-  const val ACTION_IG_STORY = "com.instagram.share.ADD_TO_STORY"
-  const val META_FACEBOOK_APP_ID = "com.diceydev.diceywheels.FACEBOOK_APP_ID"
   const val MIME_PNG = "image/png"
 
   fun fileProviderAuthority(packageName: String): String = "$packageName.share.fileprovider"
-
-  /**
-   * Reads an optional registered Meta/Facebook App ID from AndroidManifest meta-data.
-   * Meta's `com.instagram.share.ADD_TO_STORY` rejects package names and requires a numeric App ID.
-   */
-  fun readFacebookAppId(context: Context): String? {
-    val raw = runCatching {
-      val info = if (Build.VERSION.SDK_INT >= 33) {
-        context.packageManager.getApplicationInfo(
-          context.packageName,
-          PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
-        )
-      } else {
-        @Suppress("DEPRECATION")
-        context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
-      }
-      @Suppress("DEPRECATION")
-      info.metaData?.get(META_FACEBOOK_APP_ID)?.toString()
-    }.getOrNull()
-    return normalizeFacebookAppId(raw)
-  }
-
-  fun normalizeFacebookAppId(raw: String?): String? {
-    val trimmed = raw?.trim().orEmpty()
-    return trimmed.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
-  }
-
-  fun isPackageInstalled(context: Context, packageName: String): Boolean {
-    return runCatching {
-      if (Build.VERSION.SDK_INT >= 33) {
-        context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
-      } else {
-        @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(packageName, 0)
-      }
-      true
-    }.getOrDefault(false)
-  }
-
-  fun getCapabilities(context: Context): Map<String, Boolean> = mapOf(
-    "instagramInstalled" to isPackageInstalled(context, PACKAGE_INSTAGRAM),
-    "instagramDirectStoryConfigured" to (readFacebookAppId(context) != null),
-    "xInstalled" to isPackageInstalled(context, PACKAGE_X)
-  )
-
-  fun shareToInstagramStory(
-    context: Context,
-    imagePath: String,
-    isSticker: Boolean,
-    topColor: String = "#080A0F",
-    bottomColor: String = "#141D2E"
-  ): Map<String, Any> {
-    val file = resolveImageFile(imagePath)
-    val contentUri = FileProvider.getUriForFile(context, fileProviderAuthority(context.packageName), file)
-    val facebookAppId = readFacebookAppId(context)
-
-    if (facebookAppId != null) {
-      val storyIntent = Intent(ACTION_IG_STORY).apply {
-        putExtra("source_application", facebookAppId)
-        if (isSticker) {
-          type = MIME_PNG
-          putExtra("interactive_asset_uri", contentUri)
-          putExtra("top_background_color", topColor)
-          putExtra("bottom_background_color", bottomColor)
-        } else {
-          setDataAndType(contentUri, MIME_PNG)
-        }
-        clipData = ClipData.newRawUri("Dicey Wheels Story", contentUri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-
-      if (storyIntent.resolveActivity(context.packageManager) != null) {
-        context.grantUriPermission(PACKAGE_INSTAGRAM, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(storyIntent)
-        return mapOf("launched" to true, "target" to "instagram", "fallback" to false, "directStory" to true)
-      }
-    }
-
-    // Without a registered Meta App ID, hand the 9:16 PNG directly to Instagram's ACTION_SEND
-    // share sheet (so Instagram never rejects source_application and lets the rider pick Stories).
-    val igSendIntent = Intent(Intent.ACTION_SEND).apply {
-      type = MIME_PNG
-      setPackage(PACKAGE_INSTAGRAM)
-      putExtra(Intent.EXTRA_STREAM, contentUri)
-      clipData = ClipData.newRawUri("Dicey Wheels Story", contentUri)
-      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    if (igSendIntent.resolveActivity(context.packageManager) != null) {
-      context.grantUriPermission(PACKAGE_INSTAGRAM, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      context.startActivity(igSendIntent)
-      return mapOf("launched" to true, "target" to "instagram", "fallback" to false, "directStory" to false)
-    }
-
-    launchChooser(context, contentUri, null, "Share ride story")
-    return mapOf("launched" to true, "target" to "chooser", "fallback" to true, "directStory" to false)
-  }
-
-  fun shareToX(
-    context: Context,
-    imagePath: String,
-    caption: String
-  ): Map<String, Any> {
-    val file = resolveImageFile(imagePath)
-    val contentUri = FileProvider.getUriForFile(context, fileProviderAuthority(context.packageName), file)
-
-    val xIntent = Intent(Intent.ACTION_SEND).apply {
-      type = MIME_PNG
-      setPackage(PACKAGE_X)
-      putExtra(Intent.EXTRA_STREAM, contentUri)
-      putExtra(Intent.EXTRA_TEXT, caption)
-      clipData = ClipData.newRawUri("Dicey Wheels Ride", contentUri)
-      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-
-    if (xIntent.resolveActivity(context.packageManager) != null) {
-      context.grantUriPermission(PACKAGE_X, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      context.startActivity(xIntent)
-      return mapOf("launched" to true, "target" to "x", "fallback" to false)
-    }
-
-    launchChooser(context, contentUri, caption, "Post ride on X")
-    return mapOf("launched" to true, "target" to "chooser", "fallback" to true)
-  }
 
   fun shareGenericImage(
     context: Context,
@@ -166,7 +37,7 @@ object RideShareManager {
     val file = resolveImageFile(imagePath)
     val safeName = sanitizeFilename(displayName)
     if (Build.VERSION.SDK_INT < 29) {
-      throw UnsupportedOperationException("Saving directly to the gallery requires Android 10+; use More apps to save or share.")
+      throw UnsupportedOperationException("Saving directly to the gallery requires Android 10+; use Share Card to save or share.")
     }
     val values = ContentValues().apply {
       put(MediaStore.Images.Media.DISPLAY_NAME, "$safeName.png")

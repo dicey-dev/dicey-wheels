@@ -1,9 +1,9 @@
-import { SCRAMBLER_400X_PROFILE as bike } from '@/config/bikeProfile';
+import { DEFAULT_BIKE_PROFILE as bike } from '@/config/bikeProfile';
 import { expectedRpmForGear } from '@/telemetry/gearEstimator';
 import type { GpsSample } from '@/types';
-import type { ElmTransport } from './elm327';
+import type { ObdTransport } from './obdProtocol';
 import { hex, toHex } from './frames';
-import { nandiHills } from './nandiHills';
+import { demoRoute } from './demoRoute';
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 const byte = (n: number) => Math.round(clamp(n, 0, 255));
@@ -46,7 +46,7 @@ function motion(seconds: number) {
   return { distance, speed, rpm, throttle };
 }
 
-const route = [...nandiHills, ...nandiHills.slice(0, -1).reverse()];
+const route = [...demoRoute, ...demoRoute.slice(0, -1).reverse()];
 const offsets = [0];
 for (let i = 1; i < route.length; i++) {
   const [lat, lon] = route[i], [prevLat, prevLon] = route[i - 1];
@@ -73,7 +73,7 @@ function mode09(pid: string, value: string): string {
   return hex(data.length / 2).padStart(3, '0') + '\n' + lines.map((line, i) => i + ':' + line).join('\n');
 }
 
-export class VirtualScramblerTransport implements ElmTransport {
+export class VirtualBikeTransport implements ObdTransport {
   private started = Date.now();
   private connected = true;
 
@@ -122,12 +122,12 @@ export class VirtualScramblerTransport implements ElmTransport {
     if (!this.connected) throw new Error('Simulator disconnected');
     const cmd = command.toUpperCase().replace(/\s/g, '');
     switch (cmd) {
-      case 'ATZ': case 'ATI': return 'ELM327 v2.2 (Virtual Scrambler)';
+      case 'ATZ': case 'ATI': return 'OBD-II v2.2 (Virtual Bike)';
       case 'ATDP': return 'AUTO, ISO 15765-4 (CAN 11/500)';
       case 'ATRV': return '14.1V';
-      case '0902': return mode09('02', 'SMTTMD40X5S00400X');
-      case '0904': return mode09('04', 'TR400X-EU5-2025');
-      case '090A': return mode09('0A', 'TRIUMPH TR400X');
+      case '0902': return mode09('02', '000DEM00000000001');
+      case '0904': return mode09('04', 'DEMO-400-OBD2-V1');
+      case '090A': return mode09('0A', 'VIRTUAL-ECU-400');
       case '03': return '4300';
       case '07': return '4700';
       case '04': return '44';

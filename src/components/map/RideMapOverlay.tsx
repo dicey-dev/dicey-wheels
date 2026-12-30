@@ -86,7 +86,7 @@ const MAP_HTML = `<!DOCTYPE html>
   <button id="zoomOutBtn" class="hud-btn">−</button>
   <button id="fitBtn" class="hud-btn text-btn">FIT</button>
 </div>
-<div id="attr" class="attr">Google Maps · Imagery</div>
+<div id="attr" class="attr">© OpenStreetMap contributors</div>
 <script>
 (function() {
   const canvas = document.getElementById('map');
@@ -137,21 +137,26 @@ const MAP_HTML = `<!DOCTYPE html>
   };
 
   function tileUrl(style, z, x, y) {
-    const s = (x + y) & 3;
     if (style === 'satellite') {
-      return 'https://mt' + s + '.google.com/vt/lyrs=y&scale=2&hl=en&x=' + x + '&y=' + y + '&z=' + z;
+      return 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/' + z + '/' + y + '/' + x + '.jpg';
     }
     if (style === 'terrain') {
-      return 'https://mt' + s + '.google.com/vt/lyrs=p&scale=2&hl=en&x=' + x + '&y=' + y + '&z=' + z;
+      return 'https://tile.opentopomap.org/' + z + '/' + x + '/' + y + '.png';
     }
-    return 'https://mt' + s + '.google.com/vt/lyrs=m&scale=2&hl=en&x=' + x + '&y=' + y + '&z=' + z;
+    return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
   }
 
   function fallbackTileUrl(style, z, x, y) {
-    if (style === 'satellite') {
-      return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/' + z + '/' + y + '/' + x;
+    if (style === 'satellite' || style === 'terrain') {
+      return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
     }
-    return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
+    return null;
+  }
+
+  function attributionFor(style) {
+    if (style === 'satellite') return 'Sentinel-2 cloudless by EOX (CC BY 4.0)';
+    if (style === 'terrain') return '© OpenStreetMap contributors · OpenTopoMap (CC-BY-SA)';
+    return '© OpenStreetMap contributors';
   }
 
   const tileCache = new Map();
@@ -174,7 +179,8 @@ const MAP_HTML = `<!DOCTYPE html>
     img.onerror = () => {
       if (!entry.triedFallback) {
         entry.triedFallback = true;
-        img.src = fallbackTileUrl(style, z, wrappedX, y);
+        const fallback = fallbackTileUrl(style, z, wrappedX, y);
+        if (fallback) img.src = fallback;
       }
     };
     img.src = tileUrl(style, z, wrappedX, y);
@@ -249,7 +255,8 @@ const MAP_HTML = `<!DOCTYPE html>
   }
 
   function drawTiles() {
-    const zInt = Math.max(2, Math.min(19, Math.round(state.zoom)));
+    const maxZ = state.mapStyle === 'satellite' || state.mapStyle === 'terrain' ? 17 : 19;
+    const zInt = Math.max(2, Math.min(maxZ, Math.round(state.zoom)));
     const scale = Math.pow(2, state.zoom - zInt);
     const tilePx = TILE_SIZE * scale;
     const cx = lngToX(state.centerLng, zInt) * scale;
@@ -573,8 +580,8 @@ const MAP_HTML = `<!DOCTYPE html>
     state.followLatest = !!payload.followLatest;
     if (payload.mapStyle && payload.mapStyle !== state.mapStyle) {
       state.mapStyle = payload.mapStyle;
-      attrEl.textContent = state.mapStyle === 'satellite' ? 'Satellite · Google / Esri' : 'Maps · Google / OSM';
     }
+    attrEl.textContent = attributionFor(state.mapStyle);
 
     if (state.points.length > 0) {
       if (state.followLatest && !state.userPanned) {

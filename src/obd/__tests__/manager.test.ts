@@ -1,13 +1,13 @@
-import { SCRAMBLER_400X_PROFILE as bike } from '@/config/bikeProfile';
+import { DEFAULT_BIKE_PROFILE as bike } from '@/config/bikeProfile';
 import { expectedRpmForGear } from '@/telemetry/gearEstimator';
 import ObdBluetooth, { type ObdBluetoothModule } from '@modules/obd-bluetooth';
 import type { BluetoothDeviceInfo, ObdConnectionState, ObdSnapshot } from '@/types';
-import { Elm327, ObdManager, VirtualScramblerTransport } from '..';
+import { ObdManager, ObdProtocol, VirtualBikeTransport } from '..';
 
-const device: BluetoothDeviceInfo = { id: 'classic:01', address: '01', name: 'ELM', transport: 'classic' };
+const device: BluetoothDeviceInfo = { id: 'classic:01', address: '01', name: 'OBD', transport: 'classic' };
 
 function nativeStub() {
-  const sim = new VirtualScramblerTransport();
+  const sim = new VirtualBikeTransport();
   const sendCommand = jest.fn((cmd: string, timeout: number) => sim.sendCommand(cmd, timeout));
   const native: ObdBluetoothModule = {
     ...ObdBluetooth,
@@ -27,47 +27,47 @@ beforeEach(() => {
 afterEach(() => { jest.useRealTimers(); });
 
 test('simulates the full setup sequence and every announced PID', async () => {
-  const sim = new VirtualScramblerTransport();
+  const sim = new VirtualBikeTransport();
   const send = jest.spyOn(sim, 'sendCommand');
-  const elm = new Elm327(sim);
-  const ecu = await elm.initialize();
+  const protocol = new ObdProtocol(sim);
+  const ecu = await protocol.initialize();
   expect(send.mock.calls.slice(0, 8).map(([cmd]) => cmd)).toEqual([
     'ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATST32', 'ATSP0',
   ]);
   expect(ecu).toMatchObject({
-    vin: 'SMTTMD40X5S00400X', calibrationId: 'TR400X-EU5-2025', ecuName: 'TRIUMPH TR400X',
+    vin: '000DEM00000000001', calibrationId: 'DEMO-400-OBD2-V1', ecuName: 'VIRTUAL-ECU-400',
     milOn: false, dtcCount: 0, batteryVoltage: 14.1, protocol: expect.stringContaining('CAN'),
   });
   expect(ecu.supportedPids.length).toBeGreaterThanOrEqual(28);
   expect(ecu.supportedPids).toContain('01A6');
-  for (const pid of ecu.supportedPids) expect(await elm.readPid(pid)).not.toBeNull();
-  expect(await elm.readDtcs()).toEqual([]);
-  expect(await elm.clearDtcs()).toBe(true);
+  for (const pid of ecu.supportedPids) expect(await protocol.readPid(pid)).not.toBeNull();
+  expect(await protocol.readDtcs()).toEqual([]);
+  expect(await protocol.clearDtcs()).toBe(true);
   expect(await sim.sendCommand('01FF')).toBe('NO DATA');
   await sim.disconnect();
   await expect(sim.sendCommand('010C')).rejects.toThrow('disconnected');
 });
 
 test('speed, RPM, temperature, and GPS progress with elapsed time, independent of polling', async () => {
-  const sim = new VirtualScramblerTransport();
-  const elm = new Elm327(sim);
+  const sim = new VirtualBikeTransport();
+  const protocol = new ObdProtocol(sim);
   const start = sim.getSimulatedGps();
   expect(start.speedKmh).toBe(0);
-  expect((await elm.readPid('010C'))?.value).toBe(1450);
-  expect((await elm.readPid('0105'))?.value).toBe(58);
+  expect((await protocol.readPid('010C'))?.value).toBe(1450);
+  expect((await protocol.readPid('0105'))?.value).toBe(58);
   jest.setSystemTime(6000);
-  expect((await elm.readPid('010C'))?.numericValue).toBeCloseTo(expectedRpmForGear(49, 2, bike), 0);
+  expect((await protocol.readPid('010C'))?.numericValue).toBeCloseTo(expectedRpmForGear(49, 2, bike), 0);
   jest.setSystemTime(20000);
-  expect((await elm.readPid('010D'))?.value).toBe(124);
+  expect((await protocol.readPid('010D'))?.value).toBe(124);
   const gps = sim.getSimulatedGps();
   expect(gps.speedKmh).toBe(124);
   expect(gps.latitude).not.toBe(start.latitude);
   expect(gps.longitude).not.toBe(start.longitude);
   expect(gps.headingDeg).toBeGreaterThanOrEqual(0);
   jest.setSystemTime(26000);
-  expect((await elm.readPid('015E'))?.value).toBe(0);
+  expect((await protocol.readPid('015E'))?.value).toBe(0);
   jest.setSystemTime(350000);
-  expect((await elm.readPid('0105'))?.value).toBe(91);
+  expect((await protocol.readPid('0105'))?.value).toBe(91);
 });
 
 test('manager publishes immutable snapshots, extrema and a bounded command log, then stops', async () => {
@@ -136,7 +136,7 @@ test('a cancelled initialization cannot overwrite a new session', async () => {
   await jest.advanceTimersByTimeAsync(1);
   expect(manager.getState()).toBe('initializing');
   await manager.connectSimulator();
-  release('ELM327');
+  release('OBD-II');
   await pending;
   expect(manager.getSnapshot().transport).toBe('simulator');
   expect(manager.getState()).toBe('connected');
@@ -255,13 +255,13 @@ test('triggerPollCycle executes a fresh poll cycle without relying on setTimeout
   await manager.disconnect();
 });
 
-test('simulated ECU follows all six factory ratios during the sprint', async () => {
-  const sim = new VirtualScramblerTransport();
-  const elm = new Elm327(sim);
+test('simulated ECU follows all six default ratios during the sprint', async () => {
+  const sim = new VirtualBikeTransport();
+  const protocol = new ObdProtocol(sim);
   const gears = new Set<number | null>();
   for (let ms = 4000; ms <= 20000; ms += 500) {
     jest.setSystemTime(ms);
-    const rpm = (await elm.readPid('010C'))!.numericValue;
+    const rpm = (await protocol.readPid('010C'))!.numericValue;
     const speed = sim.getSimulatedGps().speedKmh!;
     const gear = bike.gearRatios.findIndex((_, i) => Math.abs(rpm! - expectedRpmForGear(speed, i + 1, bike)) < 0.5) + 1;
     gears.add(gear);

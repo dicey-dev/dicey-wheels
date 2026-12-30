@@ -108,7 +108,7 @@ export interface AppContextValue {
   stopRide: (titleOverride?: string) => Promise<RideDetail | null>;
   discardActiveRide: () => Promise<void>;
 
-  // Samsung Galaxy Watch 7 & Android Watch / Wear OS
+  // Smartwatch & BLE Heart Rate
   watchState: WatchConnectionState;
   watchDevice: WatchDeviceInfo | null;
   heartRateBpm: number | null;
@@ -588,7 +588,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const connectSimulator = useCallback(() => connectDevice({
     id: 'simulator',
-    name: 'Virtual Triumph Scrambler 400X',
+    name: 'Virtual Bike Simulator',
     address: 'simulator',
     transport: 'simulator',
   }), [connectDevice]);
@@ -630,7 +630,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       await ObdBluetooth.startRideService?.(
         title?.trim() || 'Dicey Wheels — Recording Ride',
         isDemo
-          ? 'Recording simulated Triumph Scrambler 400X telemetry'
+          ? 'Recording simulated bike telemetry'
           : 'Capturing GPS & OBD-II bike telemetry'
       ).catch((err) => {
         console.warn('[AppProvider] Could not start ride foreground service', err);

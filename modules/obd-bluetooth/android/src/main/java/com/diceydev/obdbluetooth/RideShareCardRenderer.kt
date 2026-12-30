@@ -26,8 +26,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Renders high-resolution Obsidian Ice Strava-style share cards (1080x1920 IG Story &
- * 1200x675 X Post) in obsidian, photo-overlay, or transparent sticker modes.
+ * Renders high-resolution Obsidian Ice ride share cards (1080x1920 vertical 9:16 &
+ * 1200x675 widescreen 16:9) in obsidian, photo-overlay, or transparent sticker modes.
  */
 object RideShareCardRenderer {
   private const val BG_OBSIDIAN = 0xFF080A0F.toInt()
@@ -60,13 +60,14 @@ object RideShareCardRenderer {
 
   fun renderToCacheFile(context: Context, specJson: String): File {
     val spec = JSONObject(specJson)
-    val format = spec.optString("format", "ig_story")
+    val format = spec.optString("format", "story_9_16")
     val style = spec.optString("style", "obsidian")
-    val width = spec.optInt("width", if (format == "x_post") 1200 else 1080).coerceIn(320, 2160)
-    val height = spec.optInt("height", if (format == "x_post") 675 else 1920).coerceIn(320, 2400)
+    val isWide = format == "wide_16_9"
+    val width = spec.optInt("width", if (isWide) 1200 else 1080).coerceIn(320, 2160)
+    val height = spec.optInt("height", if (isWide) 675 else 1920).coerceIn(320, 2400)
     val title = spec.optString("title", "Motorcycle Ride")
     val dateLabel = spec.optString("dateLabel", "")
-    val bikeLabel = spec.optString("bikeLabel", "Triumph Scrambler 400X")
+    val bikeLabel = spec.optString("bikeLabel", "Motorcycle")
     val brandLabel = spec.optString("brandLabel", "DICEY WHEELS")
     val isSimulated = spec.optBoolean("isSimulated", false)
     val photoUri = spec.optString("backgroundPhotoUri", "").takeIf { it.isNotBlank() && it != "null" }
@@ -89,13 +90,13 @@ object RideShareCardRenderer {
       else -> drawObsidianBackground(canvas, width, height, format)
     }
 
-    if (format == "x_post") {
-      drawXPostLayout(
+    if (isWide) {
+      drawWideLayout(
         canvas, width, height, isTransparent, title, dateLabel, bikeLabel, brandLabel,
         isSimulated, routePoints, primaryStats, secondaryPills
       )
     } else {
-      drawIgStoryLayout(
+      drawVerticalLayout(
         canvas, width, height, isTransparent, title, dateLabel, bikeLabel, brandLabel,
         isSimulated, routePoints, primaryStats, secondaryPills
       )
@@ -162,8 +163,8 @@ object RideShareCardRenderer {
     canvas.drawColor(BG_OBSIDIAN)
 
     // Subtle radial glacial cyan glow centered behind the route area
-    val cx = if (format == "x_post") w * 0.28f else w * 0.5f
-    val cy = if (format == "x_post") h * 0.50f else h * 0.42f
+    val cx = if (format == "wide_16_9") w * 0.28f else w * 0.5f
+    val cy = if (format == "wide_16_9") h * 0.50f else h * 0.42f
     val radius = max(w, h) * 0.55f
     val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       shader = RadialGradient(
@@ -180,7 +181,7 @@ object RideShareCardRenderer {
       color = 0x1A242B3A
       strokeWidth = 1.5f
     }
-    val step = if (format == "x_post") 64f else 90f
+    val step = if (format == "wide_16_9") 64f else 90f
     var x = step
     while (x < w) {
       canvas.drawLine(x, 0f, x, h.toFloat(), grid)
@@ -270,7 +271,7 @@ object RideShareCardRenderer {
 
   private fun drawPhotoScrim(canvas: Canvas, w: Int, h: Int, format: String) {
     val paint = Paint()
-    if (format == "x_post") {
+    if (format == "wide_16_9") {
       paint.shader = LinearGradient(
         0f, 0f, w.toFloat(), 0f,
         intArrayOf(0x99080A0F.toInt(), 0x80080A0F.toInt(), 0xD8080A0F.toInt()),
@@ -288,7 +289,7 @@ object RideShareCardRenderer {
     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
   }
 
-  private fun drawIgStoryLayout(
+  private fun drawVerticalLayout(
     canvas: Canvas,
     w: Int,
     h: Int,
@@ -305,7 +306,7 @@ object RideShareCardRenderer {
     val padX = 76f
     val contentW = w - padX * 2f
 
-    // Top badge row (kept below IG Story top header safe zone ~140px)
+    // Top badge row (kept below vertical safe zone ~140px)
     var cursorY = 158f
     var pillX = padX
     pillX = drawBadgePill(canvas, pillX, cursorY, bikeLabel.uppercase(), ACCENT_CYAN, isTransparent, 22f)
@@ -338,7 +339,7 @@ object RideShareCardRenderer {
     val routeRect = RectF(padX, 370f, w - padX, 1140f)
     drawRouteHero(canvas, routeRect, routePoints, isTransparent, strokeScale = 1.0f)
 
-    // Bottom stats container (kept above IG Story reply bar safe zone ~180px from bottom)
+    // Bottom stats container (kept above vertical bottom safe zone ~180px from bottom)
     val cardTop = 1190f
     val cardBottom = 1715f
     val cardRect = RectF(padX, cardTop, w - padX, cardBottom)
@@ -384,7 +385,7 @@ object RideShareCardRenderer {
     drawBrandFooter(canvas, padX, 1796f, brandLabel, isTransparent, scale = 1.0f)
   }
 
-  private fun drawXPostLayout(
+  private fun drawWideLayout(
     canvas: Canvas,
     w: Int,
     h: Int,

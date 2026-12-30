@@ -1,8 +1,8 @@
 import type { AppSettings } from '@/types';
 import {
   DEFAULT_APP_SETTINGS,
+  DEFAULT_BIKE_PROFILE,
   DEFAULT_CALIBRATION_OFFSETS,
-  SCRAMBLER_400X_PROFILE,
 } from '@/config/bikeProfile';
 import {
   getDatabase,
@@ -25,15 +25,15 @@ export class SettingsRepository {
       ...DEFAULT_APP_SETTINGS.bikeProfile,
       ...stored.bikeProfile,
     };
-    // Migrate legacy v1 approximated Scrambler 400X ratios (2.517 primary) to verified factory ratios (2.839)
+    // Migrate legacy v1 approximated default ratios (2.517 primary) to current defaults (2.839)
     if (
-      mergedProfile.id === SCRAMBLER_400X_PROFILE.id &&
+      mergedProfile.id === DEFAULT_BIKE_PROFILE.id &&
       Math.abs(mergedProfile.primaryRatio - 2.517) < 0.01
     ) {
-      mergedProfile.primaryRatio = SCRAMBLER_400X_PROFILE.primaryRatio;
-      mergedProfile.finalDriveRatio = SCRAMBLER_400X_PROFILE.finalDriveRatio;
-      mergedProfile.gearRatios = [...SCRAMBLER_400X_PROFILE.gearRatios];
-      mergedProfile.rearTireCircumferenceM = SCRAMBLER_400X_PROFILE.rearTireCircumferenceM;
+      mergedProfile.primaryRatio = DEFAULT_BIKE_PROFILE.primaryRatio;
+      mergedProfile.finalDriveRatio = DEFAULT_BIKE_PROFILE.finalDriveRatio;
+      mergedProfile.gearRatios = [...DEFAULT_BIKE_PROFILE.gearRatios];
+      mergedProfile.rearTireCircumferenceM = DEFAULT_BIKE_PROFILE.rearTireCircumferenceM;
     }
     return {
       ...DEFAULT_APP_SETTINGS,

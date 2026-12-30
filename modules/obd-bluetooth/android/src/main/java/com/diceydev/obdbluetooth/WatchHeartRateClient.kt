@@ -23,7 +23,7 @@ private val measurement = watchUuid("2a37")
 private val cccd = watchUuid("2902")
 private val batteryService = watchUuid("180f")
 private val batteryLevel = watchUuid("2a19")
-private val watchName = Regex("watch|wear|garmin|polar|wahoo|amazfit|suunto|coros", RegexOption.IGNORE_CASE)
+private val watchName = Regex("watch|wear|heart|hr|band|strap|pulse", RegexOption.IGNORE_CASE)
 
 internal data class HeartRateMeasurement(val bpm: Int, val rrIntervalsMs: List<Int>) {
   val latestRrMs: Int? get() = rrIntervalsMs.lastOrNull()

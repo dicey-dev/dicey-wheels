@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { MetricStrip } from '@/components/gauges/MetricStrip';
-import { ScramblerIcon } from '@/components/icons/DiceyIcons';
+import { MotorcycleIcon } from '@/components/icons/DiceyIcons';
 import { ActionButton, type IconName } from '@/components/live/shared';
 import { RideBadges, rideDate } from '@/components/rides/RideIdentity';
 import { RoutePreview } from '@/components/rides/RoutePreview';
@@ -71,7 +71,7 @@ function RideCard({ ride, units }: { ride: RideSummary; units: UnitSystem }) {
 function EmptyHistory() {
   return (
     <View style={styles.empty}>
-      <ScramblerIcon size={64} color={colors.accent} strokeWidth={1.2} />
+      <MotorcycleIcon size={64} color={colors.accent} strokeWidth={1.2} />
       <Text style={styles.title}>No saved rides yet</Text>
       <Text style={styles.body}>Finish a ride to see its route and telemetry here.</Text>
       <ActionButton label="Go to Record" variant="primary" style={styles.button}

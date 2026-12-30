@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import ObdBluetooth, { type ShareCapabilities } from '@/../modules/obd-bluetooth';
+import ObdBluetooth from '@/../modules/obd-bluetooth';
 import { SheetRow } from '@/components/live/BottomSheet';
 import { errorText, SegmentedControl, type IconName, type SegmentOption } from '@/components/live/shared';
 import { exportAndShareRide, type RideExportFormat } from '@/export/rideExporter';
@@ -29,16 +29,16 @@ import type { RideDetail, UnitSystem } from '@/types';
 import { ShareCardPreview } from './ShareCardPreview';
 
 type ShareMode = 'social' | 'files';
-type SocialAction = 'ig_story' | 'x_post' | 'save' | 'more';
+type SocialAction = 'share' | 'save';
 
 const MODE_OPTIONS: ReadonlyArray<SegmentOption<ShareMode>> = [
-  { value: 'social', label: 'Social Card' },
+  { value: 'social', label: 'Share Card' },
   { value: 'files', label: 'Export Data' },
 ];
 
 const FORMAT_OPTIONS: ReadonlyArray<SegmentOption<ShareCardFormat>> = [
-  { value: 'ig_story', label: 'IG Story · 9:16' },
-  { value: 'x_post', label: 'X Post · 16:9' },
+  { value: 'story_9_16', label: 'Story · 9:16' },
+  { value: 'wide_16_9', label: 'Wide · 16:9' },
 ];
 
 const STYLE_OPTIONS: ReadonlyArray<{ id: ShareCardStyle; label: string; icon: IconName }> = [
@@ -74,14 +74,13 @@ export function ExportSheet({
 }) {
   const { width: screenW, height: screenH } = useWindowDimensions();
   const [mode, setMode] = useState<ShareMode>('social');
-  const [format, setFormat] = useState<ShareCardFormat>('ig_story');
+  const [format, setFormat] = useState<ShareCardFormat>('story_9_16');
   const [style, setStyle] = useState<ShareCardStyle>('obsidian');
   const [routeColorMode, setRouteColorMode] = useState<ShareRouteColorMode>('heatmap');
   const [hideTopSpeed, setHideTopSpeed] = useState(false);
   const [showHeartRate, setShowHeartRate] = useState(true);
   const [showDynamics, setShowDynamics] = useState(true);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [caps, setCaps] = useState<ShareCapabilities>({ instagramInstalled: false, xInstalled: false });
   const [busyAction, setBusyAction] = useState<SocialAction | null>(null);
   const [exportingFile, setExportingFile] = useState<RideExportFormat | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -92,9 +91,6 @@ export function ExportSheet({
   useEffect(() => {
     if (!visible) return;
     setStatusMessage(null);
-    void ObdBluetooth.getShareCapabilities()
-      .then(setCaps)
-      .catch(() => {});
   }, [visible]);
 
   const spec = useMemo(
@@ -137,51 +133,18 @@ export function ExportSheet({
     setBusyAction(action);
     setStatusMessage(null);
     try {
-      const targetFormat: ShareCardFormat =
-        action === 'ig_story' ? 'ig_story' : action === 'x_post' ? 'x_post' : format;
-      const renderSpec =
-        targetFormat === spec.format
-          ? spec
-          : buildShareCardSpec(ride, {
-              format: targetFormat,
-              style,
-              routeColorMode,
-              units,
-              hideTopSpeed,
-              showHeartRate: hasHeartRate && showHeartRate,
-              showDynamics: hasSpeed && showDynamics,
-              backgroundPhotoUri: photoUri,
-            });
+      const rendered = await ObdBluetooth.renderShareCard(JSON.stringify(spec));
 
-      const rendered = await ObdBluetooth.renderShareCard(JSON.stringify(renderSpec));
-
-      if (action === 'ig_story') {
-        const res = await ObdBluetooth.shareToInstagramStory(
-          rendered.path,
-          renderSpec.style === 'transparent',
-          '#080A0F',
-          '#141D2E'
-        );
-        if (res.fallback) {
-          setStatusMessage('Instagram not installed — opened Android share sheet.');
-        } else if (res.directStory === false) {
-          setStatusMessage('Opened Instagram — pick Stories to post.');
-        }
-      } else if (action === 'x_post') {
-        const res = await ObdBluetooth.shareToX(rendered.path, renderSpec.caption);
-        if (res.fallback) {
-          setStatusMessage('X not installed — opened Android share sheet with caption.');
-        }
-      } else if (action === 'save') {
+      if (action === 'save') {
         await ObdBluetooth.saveShareCardToGallery(
           rendered.path,
-          `${ride.title}-${targetFormat}`
+          `${ride.title}-${format}`
         );
         setStatusMessage('Saved PNG to Pictures / Dicey Wheels.');
       } else {
         await ObdBluetooth.shareImageFile(
           rendered.path,
-          targetFormat === 'x_post' ? renderSpec.caption : null
+          format === 'wide_16_9' ? spec.caption : null
         );
       }
     } catch (error) {
@@ -204,7 +167,7 @@ export function ExportSheet({
   };
 
   const previewMaxW = Math.min(screenW - spacing.lg * 2, 420);
-  const previewMaxH = format === 'ig_story' ? Math.min(screenH * 0.42, 360) : Math.min(screenH * 0.30, 240);
+  const previewMaxH = format === 'story_9_16' ? Math.min(screenH * 0.42, 360) : Math.min(screenH * 0.30, 240);
   const busy = busyAction !== null;
 
   return (
@@ -342,16 +305,16 @@ export function ExportSheet({
                 </View>
               </View>
 
-              {format === 'x_post' && (
+              {format === 'wide_16_9' && (
                 <View style={styles.captionBox}>
-                  <Text style={styles.captionLabel}>X POST CAPTION</Text>
+                  <Text style={styles.captionLabel}>SHARE CAPTION</Text>
                   <Text style={styles.captionText}>{spec.caption}</Text>
                 </View>
               )}
 
               {style === 'transparent' && (
                 <Text style={styles.hint}>
-                  Sticker exports a transparent PNG that drops straight onto an Instagram Story background or your camera roll.
+                  Sticker exports a transparent PNG you can layer over photos or stories in any app.
                 </Text>
               )}
 
@@ -369,105 +332,59 @@ export function ExportSheet({
                 <Pressable
                   accessibilityRole="button"
                   disabled={busy}
-                  onPress={() => void runSocialShare('ig_story')}
+                  onPress={() => void runSocialShare('share')}
                   style={({ pressed }) => [
                     styles.actionBtn,
-                    format === 'ig_story' ? styles.actionPrimary : styles.actionSecondary,
+                    styles.actionPrimary,
                     pressed && styles.pressed,
                     busy && styles.disabled,
                   ]}
                 >
-                  {busyAction === 'ig_story' ? (
-                    <ActivityIndicator color={format === 'ig_story' ? colors.primaryText : colors.text} size="small" />
+                  {busyAction === 'share' ? (
+                    <ActivityIndicator color={colors.primaryText} size="small" />
                   ) : (
                     <Ionicons
-                      name="logo-instagram"
+                      name="share-social-outline"
                       size={18}
-                      color={format === 'ig_story' ? colors.primaryText : colors.text}
+                      color={colors.primaryText}
                     />
                   )}
                   <Text
-                    style={[
-                      styles.actionText,
-                      format === 'ig_story' ? styles.actionPrimaryText : styles.actionSecondaryText,
-                    ]}
+                    style={[styles.actionText, styles.actionPrimaryText]}
                     numberOfLines={1}
                   >
-                    IG Story
+                    Share Card
                   </Text>
                 </Pressable>
 
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => void runSocialShare('x_post')}
-                  style={({ pressed }) => [
-                    styles.actionBtn,
-                    format === 'x_post' ? styles.actionPrimary : styles.actionSecondary,
-                    pressed && styles.pressed,
-                    busy && styles.disabled,
-                  ]}
-                >
-                  {busyAction === 'x_post' ? (
-                    <ActivityIndicator color={format === 'x_post' ? colors.primaryText : colors.text} size="small" />
-                  ) : (
-                    <Ionicons
-                      name="logo-twitter"
-                      size={18}
-                      color={format === 'x_post' ? colors.primaryText : colors.text}
-                    />
-                  )}
-                  <Text
-                    style={[
-                      styles.actionText,
-                      format === 'x_post' ? styles.actionPrimaryText : styles.actionSecondaryText,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    Post on X
-                  </Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.utilityRow}>
                 <Pressable
                   accessibilityRole="button"
                   disabled={busy}
                   onPress={() => void runSocialShare('save')}
-                  style={({ pressed }) => [styles.utilityBtn, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.actionSecondary,
+                    pressed && styles.pressed,
+                    busy && styles.disabled,
+                  ]}
                 >
                   {busyAction === 'save' ? (
-                    <ActivityIndicator color={colors.accent} size="small" />
+                    <ActivityIndicator color={colors.text} size="small" />
                   ) : (
-                    <Ionicons name="download-outline" size={16} color={colors.accent} />
+                    <Ionicons
+                      name="download-outline"
+                      size={18}
+                      color={colors.text}
+                    />
                   )}
-                  <Text style={styles.utilityText}>Save PNG</Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => void runSocialShare('more')}
-                  style={({ pressed }) => [styles.utilityBtn, pressed && styles.pressed]}
-                >
-                  {busyAction === 'more' ? (
-                    <ActivityIndicator color={colors.textSecondary} size="small" />
-                  ) : (
-                    <Ionicons name="share-social-outline" size={16} color={colors.textSecondary} />
-                  )}
-                  <Text style={styles.utilityText}>More apps</Text>
+                  <Text
+                    style={[styles.actionText, styles.actionSecondaryText]}
+                    numberOfLines={1}
+                  >
+                    Save PNG
+                  </Text>
                 </Pressable>
               </View>
-
-              {(!caps.instagramInstalled || !caps.xInstalled) && (
-                <Text style={styles.capsHint}>
-                  {!caps.instagramInstalled && !caps.xInstalled
-                    ? 'Instagram / X not detected — buttons open Android share sheet.'
-                    : !caps.instagramInstalled
-                    ? 'Instagram not detected — IG Story falls back to Android share sheet.'
-                    : 'X not detected — Post on X falls back to Android share sheet.'}
-                </Text>
-              )}
             </View>
           </>
         ) : (
@@ -612,21 +529,6 @@ const styles = StyleSheet.create({
   actionText: { fontSize: 14.5, fontWeight: '700' },
   actionPrimaryText: { color: colors.primaryText },
   actionSecondaryText: { color: colors.text },
-  utilityRow: { flexDirection: 'row', gap: spacing.sm },
-  utilityBtn: {
-    flex: 1,
-    minHeight: 40,
-    borderRadius: radii.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  utilityText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
-  capsHint: { color: colors.textMuted, fontSize: 11, textAlign: 'center' },
   filesContent: { padding: spacing.lg },
   filesCard: {
     backgroundColor: colors.surface,

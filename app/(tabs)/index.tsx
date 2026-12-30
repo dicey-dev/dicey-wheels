@@ -13,7 +13,7 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { MetricStrip } from '@/components/gauges/MetricStrip';
-import { ScramblerTachometer } from '@/components/gauges/ScramblerTachometer';
+import { TachometerGauge } from '@/components/gauges/TachometerGauge';
 import { GForceBar } from '@/components/gauges/TelemetryCard';
 import { FloatHudIcon } from '@/components/icons/DiceyIcons';
 import { BottomSheet } from '@/components/live/BottomSheet';
@@ -61,7 +61,7 @@ const VIEWS: ReadonlyArray<SegmentOption<RecordView>> = [
 ];
 
 // App state changes several times a second (every ECU reply); these only redraw on new values.
-const Tachometer = React.memo(ScramblerTachometer);
+const Tachometer = React.memo(TachometerGauge);
 const GForce = React.memo(GForceBar);
 const LiveMap = React.memo(RideMapOverlay);
 
@@ -270,7 +270,7 @@ export default function RecordRideScreen() {
   );
 
   const bikeNotice: BikeNotice = demo
-    ? { kind: 'demo', text: 'Demo telemetry from the Virtual Scrambler' }
+    ? { kind: 'demo', text: 'Demo telemetry from the Virtual Bike' }
     : bikeConnected
       ? { kind: 'ready', text: 'Bike connected' }
       : isObdBusy(obdState)

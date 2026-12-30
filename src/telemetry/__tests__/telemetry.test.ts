@@ -6,7 +6,7 @@ import type {
   RideSummary,
   TelemetrySample,
 } from '@/types';
-import { DEFAULT_CALIBRATION_OFFSETS as BASE, GRAVITY_MS2, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
+import { DEFAULT_CALIBRATION_OFFSETS as BASE, DEFAULT_BIKE_PROFILE as BIKE, GRAVITY_MS2 } from '@/config/bikeProfile';
 import { decodeHeartRate, decodeHeartRateMeasurement, formatWatchNotification, WatchWindow } from '../watchMetrics';
 import { generateSampleNandiHillsRide } from '@/storage/sampleRideSeeder';
 import {

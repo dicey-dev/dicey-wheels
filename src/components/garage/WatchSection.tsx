@@ -11,13 +11,13 @@ import { DeviceRow } from './DeviceRow';
 import { saveSettings, Section, ToggleRow } from './ui';
 
 const GUIDE = [
-  'On the watch, open a Wear OS app that broadcasts heart rate over Bluetooth LE (service 0x180D), such as HR Broadcaster or Heart for Bluetooth.',
+  'On your smartwatch, open an app that broadcasts heart rate over Bluetooth LE (Heart Rate Service 0x180D).',
   'Start the broadcast and keep it running while you ride.',
-  'Tap Scan watches below and pick your Galaxy Watch 7.',
+  'Tap Scan watches below and pick your watch or heart-rate sensor.',
 ];
 
 function isWatch(device: WatchDeviceInfo) {
-  return /galaxy watch|watch|wear/i.test(device.name);
+  return /watch|wear|heart|hr|band|strap|pulse/i.test(device.name);
 }
 
 export const WatchSection = memo(function WatchSection({
@@ -79,7 +79,7 @@ export const WatchSection = memo(function WatchSection({
   };
 
   return (
-    <Section title="Galaxy Watch 7">
+    <Section title="Smartwatch & HR">
       {connected ? (
         <View style={styles.connected}>
           <RiderCard />

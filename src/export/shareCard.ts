@@ -11,7 +11,7 @@ import { getMetricColor, getMetricValue } from '@/components/map/heatmapUtils';
 import { hasMeasuredObdSpeed, hasValidPosition } from '@/telemetry/rideStats';
 import type { RideDetail, TelemetrySample, UnitSystem } from '@/types';
 
-export type ShareCardFormat = 'ig_story' | 'x_post';
+export type ShareCardFormat = 'story_9_16' | 'wide_16_9';
 export type ShareCardStyle = 'obsidian' | 'photo' | 'transparent';
 export type ShareRouteColorMode = 'heatmap' | 'cyan' | 'white';
 
@@ -163,7 +163,7 @@ export function buildNormalizedRoute(
   return { points, aspect };
 }
 
-export function buildXPostCaption(
+export function buildShareCaption(
   ride: RideDetail,
   options: Pick<ShareCardOptions, 'units' | 'hideTopSpeed' | 'showHeartRate'>
 ): string {
@@ -202,8 +202,8 @@ export function buildShareCardSpec(
   const { format, style, routeColorMode, units, hideTopSpeed, showHeartRate, showDynamics } = options;
   const hasSpeed = hasMeasuredObdSpeed(stats);
 
-  const width = format === 'ig_story' ? 1080 : 1200;
-  const height = format === 'ig_story' ? 1920 : 675;
+  const width = format === 'story_9_16' ? 1080 : 1200;
+  const height = format === 'story_9_16' ? 1920 : 675;
 
   const { points: routePoints, aspect: routeAspect } = buildNormalizedRoute(
     ride.samples,
@@ -311,7 +311,7 @@ export function buildShareCardSpec(
     height,
     title: ride.title.trim() || 'Motorcycle Ride',
     dateLabel: formatShareDate(ride.startedAt),
-    bikeLabel: ride.bikeName || 'Triumph Scrambler 400X',
+    bikeLabel: ride.bikeName || 'Motorcycle',
     brandLabel: 'DICEY WHEELS',
     isSimulated: Boolean(ride.isSample || ride.isDemo),
     backgroundPhotoUri: style === 'photo' ? options.backgroundPhotoUri ?? null : null,
@@ -319,6 +319,6 @@ export function buildShareCardSpec(
     routePoints,
     stats: primaryStats,
     secondaryPills: secondaryPills.slice(0, 3),
-    caption: buildXPostCaption(ride, { units, hideTopSpeed, showHeartRate }),
+    caption: buildShareCaption(ride, { units, hideTopSpeed, showHeartRate }),
   };
 }

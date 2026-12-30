@@ -2,7 +2,7 @@ import { memo, useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { isAvailable } from '@modules/obd-bluetooth';
-import { ScramblerIcon } from '@/components/icons/DiceyIcons';
+import { MotorcycleIcon } from '@/components/icons/DiceyIcons';
 import { ActionButton } from '@/components/live/shared';
 import { obdManager } from '@/obd/obdManager';
 import type { AppContextValue } from '@/state/AppContext';
@@ -27,7 +27,7 @@ const CHECKS = [
 ] as const;
 
 function isAdapter(device: BluetoothDeviceInfo) {
-  return /elm\s*327|obd|vgate|veepeak|vlink|carista|icar/i.test(device.name);
+  return /obd|can|ecu|diag|scan/i.test(device.name);
 }
 
 function prioritize(a: BluetoothDeviceInfo, b: BluetoothDeviceInfo) {
@@ -178,11 +178,11 @@ export const ConnectionSection = memo(function ConnectionSection({
     ? settings.lastDeviceName : null;
 
   return (
-    <Section title="Scrambler 400X">
+    <Section title="Motorcycle">
       <View style={styles.block}>
         <View style={styles.hero}>
           <View style={styles.emblem}>
-            {changing || scanning ? <ActivityIndicator color={color} /> : <ScramblerIcon size={32} color={color} strokeWidth={1.5} />}
+            {changing || scanning ? <ActivityIndicator color={color} /> : <MotorcycleIcon size={32} color={color} strokeWidth={1.5} />}
           </View>
           <View style={styles.flex}>
             <Text style={[styles.status, { color }]} accessibilityLiveRegion="polite">{demo ? 'Demo running' : text}</Text>

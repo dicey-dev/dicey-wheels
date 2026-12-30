@@ -27,7 +27,7 @@ const TABS: ReadonlyArray<SegmentOption<LiveTab>> = [
 
 // Every adapter log line updates app state; memoized views skip the updates they do not show.
 const riderGroup = (
-  <Collapsible title="Rider · Galaxy Watch">
+  <Collapsible title="Rider · Watch">
     <RiderCard />
   </Collapsible>
 );

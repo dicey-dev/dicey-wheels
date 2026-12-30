@@ -1,5 +1,5 @@
 import type { RideDetail, TelemetrySample } from '@/types';
-import { GRAVITY_MS2, SCRAMBLER_400X_PROFILE } from '@/config/bikeProfile';
+import { DEFAULT_BIKE_PROFILE, GRAVITY_MS2 } from '@/config/bikeProfile';
 import { SimulatedWatch } from '@/obd/simulator';
 import { expectedRpmForGear } from '@/telemetry/gearEstimator';
 import { computeBearingDeg, haversineDistanceKm } from '@/telemetry/kinematics';
@@ -133,7 +133,7 @@ const STOPS = [
 const START_IDLE_SEC = 6;
 const END_IDLE_SEC = 5;
 
-/** Full-throttle acceleration at the rear wheel for the 400X with a rider aboard. */
+/** Full-throttle acceleration at the rear wheel for the default bike with a rider aboard. */
 function fullThrottleAccel(v: number): number {
   return Math.min(5.3, 64 / Math.max(v, 0.1));
 }
@@ -228,7 +228,7 @@ function clamp(value: number, min: number, max: number): number {
 
 /** Gear a rider would choose: revs it out when driving hard, short-shifts when cruising. */
 function chooseGear(current: number, speedKmh: number, demand: number): number {
-  const profile = SCRAMBLER_400X_PROFILE;
+  const profile = DEFAULT_BIKE_PROFILE;
   if (speedKmh < 3) return 0;
   const upshiftRpm = 5200 + (profile.shiftLightRpm - 5200) * clamp(demand, 0, 1);
   const downshiftRpm = 3000 + 900 * clamp(demand, 0, 1);
@@ -244,7 +244,7 @@ function chooseGear(current: number, speedKmh: number, demand: number): number {
 }
 
 function buildSamples(): TelemetrySample[] {
-  const profile = SCRAMBLER_400X_PROFILE;
+  const profile = DEFAULT_BIKE_PROFILE;
   const route = buildRoute();
   const routeLengthM = (route.length - 1) * GRID_M;
   const motion = simulateMotion(route);
@@ -401,8 +401,8 @@ export function generateSampleNandiHillsRide(): RideDetail {
       'Sample ride with simulated data: a cool-morning climb with a couple of standing starts, sweepers and the summit hairpins.',
     startedAt: SAMPLE_STARTED_AT,
     endedAt: samples[samples.length - 1].timestamp,
-    bikeId: SCRAMBLER_400X_PROFILE.id,
-    bikeName: SCRAMBLER_400X_PROFILE.name,
+    bikeId: DEFAULT_BIKE_PROFILE.id,
+    bikeName: DEFAULT_BIKE_PROFILE.name,
     isDemo: true,
     isSample: true,
     stats: computeRideStats(samples, { pauseEvents }),
