@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { RideSummary, TelemetrySample } from '@/types';
-import { DEFAULT_APP_SETTINGS, SCRAMBLER_400X_PROFILE as BIKE } from '@/config/bikeProfile';
+import { DEFAULT_APP_SETTINGS, DEFAULT_BIKE_PROFILE as BIKE } from '@/config/bikeProfile';
 import { generateJson } from '@/export';
 import { WatchWindow } from '@/telemetry/watchMetrics';
 import { ObdManager } from '@/obd';

@@ -1,4 +1,4 @@
-import { decodeDtcs, decodeSupportedPidBitmask, Elm327, parseMode09, parseObdHexResponse,
+import { decodeDtcs, decodeSupportedPidBitmask, ObdProtocol, parseMode09, parseObdHexResponse,
   parseVin, parseVoltage, PID_DEFINITIONS } from '..';
 
 describe('SAE J1979 live data', () => {
@@ -53,14 +53,14 @@ describe('SAE J1979 live data', () => {
     expect(decodeSupportedPidBitmask(0, [0x80, 0x18, 0, 1])).toEqual(['0101', '010C', '010D', '0120']);
     const sendCommand = jest.fn(async (pid: string) =>
       '41' + pid.slice(2) + '80000001' + (pid === '0100' ? '\r410000180000' : ''));
-    expect(await new Elm327({ sendCommand }).discoverSupportedPids())
+    expect(await new ObdProtocol({ sendCommand }).discoverSupportedPids())
       .toEqual(['0101', '010C', '010D', '0121', '0141', '0161', '0181', '01A1']);
     expect(sendCommand.mock.calls.map(([cmd]) => cmd)).toEqual(['0100', '0120', '0140', '0160', '0180', '01A0']);
   });
 
   test('stops when the continuation bit is clear', async () => {
     const sendCommand = jest.fn(async () => '410080000000');
-    expect(await new Elm327({ sendCommand }).discoverSupportedPids()).toEqual(['0101']);
+    expect(await new ObdProtocol({ sendCommand }).discoverSupportedPids()).toEqual(['0101']);
     expect(sendCommand).toHaveBeenCalledTimes(1);
   });
 });
@@ -80,21 +80,21 @@ describe('diagnostics', () => {
     expect(decodeDtcs('NO DATA')).toEqual([]);
   });
   test('Mode 04 requires a positive ECU response', async () => {
-    const elm = new Elm327({ sendCommand: async () => '7F 04 22' });
-    expect(await elm.clearDtcs()).toBe(false);
+    const protocol = new ObdProtocol({ sendCommand: async () => '7F 04 22' });
+    expect(await protocol.clearDtcs()).toBe(false);
   });
   test('readDtcs rejects adapter and negative ECU responses instead of reporting zero codes', async () => {
-    const unable = new Elm327({ sendCommand: async () => 'UNABLE TO CONNECT' });
+    const unable = new ObdProtocol({ sendCommand: async () => 'UNABLE TO CONNECT' });
     await expect(unable.readDtcs()).rejects.toThrow(/communication error/i);
 
-    const neg = new Elm327({ sendCommand: async () => '7F 03 11' });
+    const neg = new ObdProtocol({ sendCommand: async () => '7F 03 11' });
     await expect(neg.readDtcs()).rejects.toThrow(/rejected DTC request/i);
 
-    const noData = new Elm327({ sendCommand: async () => 'NO DATA' });
+    const noData = new ObdProtocol({ sendCommand: async () => 'NO DATA' });
     expect(await noData.readDtcs()).toEqual([]);
 
     // Valid DTC bytes containing "7F03" inside a positive Mode 03 payload (P017F + P0301) must not throw
-    const validWith7F = new Elm327({
+    const validWith7F = new ObdProtocol({
       sendCommand: async cmd => (cmd === '03' ? '43 02 01 7F 03 01' : 'NO DATA'),
     });
     expect((await validWith7F.readDtcs()).map(d => d.code)).toEqual(['P017F', 'P0301']);
@@ -105,13 +105,13 @@ describe('adapter and vehicle identification', () => {
   test('parses ATRV independently of echo, whitespace, and case', () => {
     expect(parseVoltage('ATRV\r14.1V\r>')).toBe(14.1);
     expect(parseVoltage('12.85 v')).toBe(12.85);
-    expect(parseVoltage('ELM327 v2.1')).toBeNull();
+    expect(parseVoltage('OBD-II v2.1')).toBeNull();
   });
   test('parses numbered and raw ISO-TP VIN responses', () => {
-    const vin = 'SMTTMD40X5S00400X';
-    expect(parseVin('014\n0:490201534D54\n1:544D4434305835\n2:53303034303058')).toBe(vin);
-    expect(parseVin('7E8 10 14 49 02 01 53 4D 54\r7E8 21 54 4D 44 34 30 58 35\r7E8 22 53 30 30 34 30 30 58')).toBe(vin);
-    expect(parseVin('490201534D54')).toBeNull();
+    const vin = '000DEM00000000001';
+    expect(parseVin('014\n0:490201303030\n1:44454D30303030\n2:30303030303031')).toBe(vin);
+    expect(parseVin('7E8 10 14 49 02 01 30 30 30\r7E8 21 44 45 4D 30 30 30 30\r7E8 22 30 30 30 30 30 30 31')).toBe(vin);
+    expect(parseVin('490201303030')).toBeNull();
   });
   test('removes per-record counters and null padding from ASCII fields', () => {
     expect(parseMode09('0904', '49 04 01 41 42 43 44\r49 04 02 45 46 00 00')).toBe('ABCDEF');

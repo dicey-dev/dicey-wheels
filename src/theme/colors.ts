@@ -32,7 +32,7 @@ export const colors = {
   amberMuted: 'rgba(250, 204, 21, 0.14)',
   red: '#F43F5E', // Braking / redline / danger
   redMuted: 'rgba(244, 63, 94, 0.16)',
-  hr: '#FB7185', // Dedicated Galaxy Watch 7 Heart Rate / HRV accent
+  hr: '#FB7185', // Dedicated Heart Rate / HRV accent
   hrMuted: 'rgba(251, 113, 133, 0.16)',
   purple: '#818CF8',
   magenta: '#E879F9',

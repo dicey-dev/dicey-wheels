@@ -10,7 +10,7 @@ import { Disclosure, Rows, SettingRow } from './ui';
 
 const HOOKUP_STEPS = [
   'With the ignition off, locate the red 6-pin Euro 5 connector under the seat.',
-  'Attach the 6-pin to 16-pin adapter, then plug in your Bluetooth ELM327.',
+  'Attach the 6-pin to 16-pin adapter, then plug in your Bluetooth OBD-II adapter.',
   'Turn the ignition on. Pair Classic adapters in Android Bluetooth settings, or scan in Garage for BLE. Tap your adapter to connect.',
 ];
 
@@ -33,13 +33,13 @@ export const AdvancedSection = memo(function AdvancedSection({
   return (
     <Collapsible title="Advanced" summary={demo ? 'Demo running' : undefined} summaryColor={colors.purple}>
       <Rows>
-        <SettingRow label="Virtual Scrambler 400X" detail={simulatorDetail}>
+        <SettingRow label="Virtual Bike Simulator" detail={simulatorDetail}>
           <ActionButton label={demo ? 'Stop' : 'Start'} busy={launching}
             disabled={rideActive || (connected && !demo) || (!demo && isObdBusy(obdState))}
             onPress={() => void (demo ? disconnectObd().catch(() => {}) : launch())} />
         </SettingRow>
         <Disclosure label="OBD handshake log"><HandshakeLog /></Disclosure>
-        <Disclosure label="6-pin Triumph hookup guide">
+        <Disclosure label="6-pin OBD-II hookup guide">
           <View style={styles.steps}>
             {HOOKUP_STEPS.map((step, index) => (
               <View key={step} style={styles.step}>

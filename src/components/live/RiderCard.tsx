@@ -23,7 +23,7 @@ export const RiderCard: React.FC = () => {
   if (watchState !== 'connected') {
     return (
       <Text style={styles.note}>
-        No watch connected. Start a heart-rate broadcaster on your Galaxy Watch, then connect it in
+        No watch connected. Start a heart-rate broadcaster on your watch, then connect it in
         Garage.
       </Text>
     );

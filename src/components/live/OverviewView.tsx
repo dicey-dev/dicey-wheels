@@ -29,7 +29,7 @@ export interface OverviewViewProps {
   snapshot: ObdSnapshot;
   ecuInfo: EcuInfo | null;
   settings: AppSettings;
-  /** Galaxy Watch group. */
+  /** Watch group. */
   rider: React.ReactNode;
 }
 

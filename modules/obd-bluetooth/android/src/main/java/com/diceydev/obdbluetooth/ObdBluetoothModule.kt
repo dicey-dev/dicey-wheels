@@ -277,10 +277,6 @@ class ObdBluetoothModule : Module() {
       }
     }
 
-    AsyncFunction("getShareCapabilities") {
-      RideShareManager.getCapabilities(context)
-    }
-
     AsyncFunction("renderShareCard") { specJson: String, promise: Promise ->
       shareIo.execute {
         try {
@@ -290,14 +286,6 @@ class ObdBluetoothModule : Module() {
           promise.reject("ERR_SHARE_RENDER", e.message ?: "Failed to render ride card", e)
         }
       }
-    }
-
-    AsyncFunction("shareToInstagramStory") { imagePath: String, isSticker: Boolean, topColor: String, bottomColor: String ->
-      RideShareManager.shareToInstagramStory(context, imagePath, isSticker, topColor, bottomColor)
-    }
-
-    AsyncFunction("shareToX") { imagePath: String, caption: String ->
-      RideShareManager.shareToX(context, imagePath, caption)
     }
 
     AsyncFunction("shareImageFile") { imagePath: String, caption: String? ->

@@ -3,15 +3,15 @@ import { computeRideStats } from '@/telemetry/rideStats';
 import type { RideDetail, TelemetrySample } from '@/types';
 import {
   buildNormalizedRoute,
+  buildShareCaption,
   buildShareCardSpec,
-  buildXPostCaption,
   type ShareCardOptions,
 } from '../shareCard';
 
 const sampleRide = generateSampleNandiHillsRide();
 
 const DEFAULT_OPTS: ShareCardOptions = {
-  format: 'ig_story',
+  format: 'story_9_16',
   style: 'obsidian',
   routeColorMode: 'heatmap',
   units: 'metric',
@@ -44,7 +44,7 @@ function makeRouteOnlyRide(): RideDetail {
 }
 
 describe('shareCard', () => {
-  it('builds a 1080x1920 IG Story card with direct-only OBD + Watch metrics and normalized route', () => {
+  it('builds a 1080x1920 9:16 vertical card with direct-only OBD + Watch metrics and normalized route', () => {
     const spec = buildShareCardSpec(sampleRide, DEFAULT_OPTS);
     expect(spec.width).toBe(1080);
     expect(spec.height).toBe(1920);
@@ -70,10 +70,10 @@ describe('shareCard', () => {
     expect(spec.secondaryPills.map((p) => p.key)).toContain('hr');
   });
 
-  it('builds a 1200x675 X Post card and respects hideTopSpeed privacy toggle', () => {
+  it('builds a 1200x675 16:9 widescreen card and respects hideTopSpeed privacy toggle', () => {
     const spec = buildShareCardSpec(sampleRide, {
       ...DEFAULT_OPTS,
-      format: 'x_post',
+      format: 'wide_16_9',
       hideTopSpeed: true,
     });
     expect(spec.width).toBe(1200);
@@ -110,7 +110,7 @@ describe('shareCard', () => {
     expect(spec.stats.find((s) => s.key === 'topSpeed')?.unit).toBe('mph');
     expect(spec.secondaryPills.some((p) => p.key === 'hr')).toBe(false);
     expect(spec.secondaryPills.some((p) => p.key === 'accel')).toBe(false);
-    expect(buildXPostCaption(sampleRide, { units: 'imperial', hideTopSpeed: false, showHeartRate: false }))
+    expect(buildShareCaption(sampleRide, { units: 'imperial', hideTopSpeed: false, showHeartRate: false }))
       .toContain('mph top');
   });
 

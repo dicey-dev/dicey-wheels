@@ -7,8 +7,8 @@ export interface IconProps {
   strokeWidth?: number;
 }
 
-/** Custom Triumph Scrambler silhouette emblem */
-export const ScramblerIcon: React.FC<IconProps> = ({
+/** Custom motorcycle silhouette emblem */
+export const MotorcycleIcon: React.FC<IconProps> = ({
   size = 22,
   color = '#F3F4F6',
   strokeWidth = 1.8,

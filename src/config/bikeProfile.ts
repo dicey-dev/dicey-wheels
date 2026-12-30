@@ -8,19 +8,14 @@ import {
 } from '@/types';
 
 /**
- * 2025 Triumph Scrambler 400X (398.15cc TR-series single, Euro 5+ Bosch ECU)
- * Verified official Triumph Owner's Handbook / Service Manual drivetrain ratios:
- * - Primary drive: 88/31 = 2.839:1
- * - Final drive: 43T/14T = 3.071:1 (Scrambler 400X; Speed 400 uses 43/15)
- * - Internal gears: 1st 34/12 (2.833), 2nd 29/15 (1.933), 3rd 27/19 (1.421),
- *   4th 24/21 (1.143), 5th 22/23 (0.957), 6th 21/25 (0.840)
- * - Rear tire: 140/80-17 Metzeler Karoo Street (~2.03m loaded rolling circumference)
+ * Default 400cc single-cylinder 6-speed motorcycle profile.
+ * Riders can adjust calibration offsets or customize values for their bike.
  */
-export const SCRAMBLER_400X_PROFILE: BikeProfile = {
-  id: 'triumph-scrambler-400x-2025',
-  name: 'Triumph Scrambler 400X (2025)',
-  make: 'Triumph',
-  model: 'Scrambler 400X',
+export const DEFAULT_BIKE_PROFILE: BikeProfile = {
+  id: 'default-400-single',
+  name: '400cc Single (6-Speed)',
+  make: 'Generic',
+  model: '400cc Single',
   year: 2025,
   displacementCc: 398,
   redlineRpm: 9500,
@@ -62,7 +57,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   riderWeightKg: 75,
   riderMaxHrBpm: 190,
   calibration: DEFAULT_CALIBRATION_OFFSETS,
-  bikeProfile: SCRAMBLER_400X_PROFILE,
+  bikeProfile: DEFAULT_BIKE_PROFILE,
 };
 
 export function computeHeartRateZone(

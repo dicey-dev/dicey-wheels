@@ -137,7 +137,7 @@ const BrandMark = memo(function BrandMark({ compact }: { compact?: boolean }) {
   );
 });
 
-/** Live WYSIWYG preview matching RideShareCardRenderer.kt for 9:16 IG Story and 16:9 X Post. */
+/** Live WYSIWYG preview matching RideShareCardRenderer.kt for 9:16 vertical and 16:9 widescreen cards. */
 export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight, maxWidth }: Props) {
   const ratio = spec.width / spec.height;
   let cardW = maxWidth;
@@ -147,7 +147,7 @@ export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight
     cardW = cardH * ratio;
   }
 
-  const isX = spec.format === 'x_post';
+  const isWide = spec.format === 'wide_16_9';
   const isTransparent = spec.style === 'transparent';
   const hasPhoto = spec.style === 'photo' && Boolean(spec.backgroundPhotoUri);
 
@@ -174,9 +174,9 @@ export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight
           />
           <Svg width={cardW} height={cardH} style={StyleSheet.absoluteFill}>
             <Defs>
-              <LinearGradient id="photoScrim" x1="0" y1="0" x2={isX ? '1' : '0'} y2={isX ? '0' : '1'}>
-                <Stop offset="0" stopColor="#080A0F" stopOpacity={isX ? '0.6' : '0.78'} />
-                <Stop offset="0.45" stopColor="#080A0F" stopOpacity={isX ? '0.52' : '0.25'} />
+              <LinearGradient id="photoScrim" x1="0" y1="0" x2={isWide ? '1' : '0'} y2={isWide ? '0' : '1'}>
+                <Stop offset="0" stopColor="#080A0F" stopOpacity={isWide ? '0.6' : '0.78'} />
+                <Stop offset="0.45" stopColor="#080A0F" stopOpacity={isWide ? '0.52' : '0.25'} />
                 <Stop offset="1" stopColor="#080A0F" stopOpacity="0.90" />
               </LinearGradient>
             </Defs>
@@ -186,7 +186,7 @@ export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight
       ) : (
         <Svg width={cardW} height={cardH} style={StyleSheet.absoluteFill}>
           <Defs>
-            <RadialGradient id="iceGlow" cx={isX ? '28%' : '50%'} cy={isX ? '50%' : '42%'} r="55%">
+            <RadialGradient id="iceGlow" cx={isWide ? '28%' : '50%'} cy={isWide ? '50%' : '42%'} r="55%">
               <Stop offset="0" stopColor="#38BDF8" stopOpacity="0.18" />
               <Stop offset="0.5" stopColor="#818CF8" stopOpacity="0.06" />
               <Stop offset="1" stopColor="#080A0F" stopOpacity="0" />
@@ -198,12 +198,12 @@ export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight
       )}
 
       {/* Foreground layout */}
-      {isX ? (
-        <View style={styles.xLayout}>
-          <View style={[styles.xRouteBox, !isTransparent && styles.xRouteCard]}>
+      {isWide ? (
+        <View style={styles.wideLayout}>
+          <View style={[styles.wideRouteBox, !isTransparent && styles.wideRouteCard]}>
             <RouteGraphic points={spec.routePoints} size={Math.min(cardW * 0.42, cardH - 36)} transparent={isTransparent} />
           </View>
-          <View style={styles.xRight}>
+          <View style={styles.wideRight}>
             <View style={styles.badgeRow}>
               <View style={styles.bikePill}>
                 <Text style={styles.bikePillText} numberOfLines={1}>{spec.bikeLabel.toUpperCase()}</Text>
@@ -214,19 +214,19 @@ export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight
                 </View>
               )}
             </View>
-            <Text style={styles.xTitle} numberOfLines={1}>{spec.title}</Text>
-            <Text style={styles.xDate} numberOfLines={1}>{spec.dateLabel}</Text>
-            <View style={styles.xGrid}>
+            <Text style={styles.wideTitle} numberOfLines={1}>{spec.title}</Text>
+            <Text style={styles.wideDate} numberOfLines={1}>{spec.dateLabel}</Text>
+            <View style={styles.wideGrid}>
               {spec.stats.slice(0, 4).map((stat) => (
                 <View key={stat.key} style={styles.gridCell}>
-                  <Text style={styles.xLabel}>{stat.label}</Text>
+                  <Text style={styles.wideLabel}>{stat.label}</Text>
                   <Text
-                    style={[styles.xValue, stat.accentColor ? { color: stat.accentColor } : null]}
+                    style={[styles.wideValue, stat.accentColor ? { color: stat.accentColor } : null]}
                     numberOfLines={1}
                     adjustsFontSizeToFit
                   >
                     {stat.value}
-                    {stat.unit ? <Text style={styles.xUnit}> {stat.unit}</Text> : null}
+                    {stat.unit ? <Text style={styles.wideUnit}> {stat.unit}</Text> : null}
                   </Text>
                 </View>
               ))}
@@ -243,7 +243,7 @@ export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight
                 ))}
               </View>
             )}
-            <View style={styles.xFooter}>
+            <View style={styles.wideFooter}>
               <BrandMark compact />
             </View>
           </View>
@@ -340,7 +340,7 @@ const styles = StyleSheet.create({
   },
   samplePillText: { color: colors.purple, fontSize: 7.5, fontWeight: '800', letterSpacing: 0.6 },
 
-  // IG Story 9:16 preview
+  // Vertical 9:16 preview
   storyLayout: { flex: 1, paddingHorizontal: 14, paddingTop: 22, paddingBottom: 12, justifyContent: 'space-between' },
   storyHeader: { gap: 3 },
   storyTitle: { color: colors.text, fontSize: 15, fontWeight: '800', letterSpacing: -0.2 },
@@ -362,22 +362,22 @@ const styles = StyleSheet.create({
   storyUnit: { color: colors.textSecondary, fontSize: 8.5, fontWeight: '700' },
   storyFooter: { paddingTop: 4 },
 
-  // X Post 16:9 preview
-  xLayout: { flex: 1, flexDirection: 'row', padding: 12, gap: 12 },
-  xRouteBox: { flex: 0.92, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
-  xRouteCard: {
+  // Widescreen 16:9 preview
+  wideLayout: { flex: 1, flexDirection: 'row', padding: 12, gap: 12 },
+  wideRouteBox: { flex: 0.92, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  wideRouteCard: {
     backgroundColor: 'rgba(17, 20, 28, 0.78)',
     borderWidth: 1,
     borderColor: colors.border,
   },
-  xRight: { flex: 1.08, justifyContent: 'space-between', paddingVertical: 2 },
-  xTitle: { color: colors.text, fontSize: 13, fontWeight: '800', marginTop: 4 },
-  xDate: { color: colors.textSecondary, fontSize: 7.5, fontWeight: '500' },
-  xGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 5, marginTop: 6 },
-  xLabel: { color: colors.textMuted, fontSize: 6.5, fontWeight: '700', letterSpacing: 0.5 },
-  xValue: { ...numeral, fontSize: 13, fontWeight: '800' },
-  xUnit: { color: colors.textSecondary, fontSize: 7.5, fontWeight: '700' },
-  xFooter: { marginTop: 4 },
+  wideRight: { flex: 1.08, justifyContent: 'space-between', paddingVertical: 2 },
+  wideTitle: { color: colors.text, fontSize: 13, fontWeight: '800', marginTop: 4 },
+  wideDate: { color: colors.textSecondary, fontSize: 7.5, fontWeight: '500' },
+  wideGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 5, marginTop: 6 },
+  wideLabel: { color: colors.textMuted, fontSize: 6.5, fontWeight: '700', letterSpacing: 0.5 },
+  wideValue: { ...numeral, fontSize: 13, fontWeight: '800' },
+  wideUnit: { color: colors.textSecondary, fontSize: 7.5, fontWeight: '700' },
+  wideFooter: { marginTop: 4 },
 
   // Shared secondary & footer
   secondaryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 4 },

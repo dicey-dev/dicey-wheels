@@ -9,7 +9,7 @@ import type { AppSettings, ObdSnapshot, WatchConnectionState, WatchDeviceInfo } 
 const DEMO_WATCH: WatchDeviceInfo = {
   id: 'simulator-watch',
   address: 'simulator-watch',
-  name: 'Virtual Galaxy Watch 7 (Demo)',
+  name: 'Virtual Watch (Demo)',
   batteryPct: 92,
   isSimulator: true,
 };

@@ -3,10 +3,10 @@ import { StyleSheet, Text, View } from 'react-native';
 import Svg, { G, Line, Path, Text as SvgText } from 'react-native-svg';
 import { colors } from '@/theme/colors';
 import { numeral } from '@/theme/typography';
-import { convertSpeed, SCRAMBLER_400X_PROFILE, speedUnitLabel } from '@/config/bikeProfile';
+import { convertSpeed, DEFAULT_BIKE_PROFILE, speedUnitLabel } from '@/config/bikeProfile';
 import { UnitSystem } from '@/types';
 
-export interface ScramblerTachometerProps {
+export interface TachometerGaugeProps {
   /** Null shows a dash: a missing reading is not zero. */
   rpm: number | null;
   speedKmh: number | null;
@@ -35,13 +35,13 @@ function arc(c: number, r: number, from: number, to: number): string {
 }
 
 /** Live OBD speed inside a rev arc that ends exactly at the redline. */
-export const ScramblerTachometer: React.FC<ScramblerTachometerProps> = ({
+export const TachometerGauge: React.FC<TachometerGaugeProps> = ({
   rpm,
   speedKmh,
   throttlePct = null,
-  redlineRpm = SCRAMBLER_400X_PROFILE.redlineRpm,
-  redZoneRpm = SCRAMBLER_400X_PROFILE.shiftLightRpm,
-  shiftLightRpm = SCRAMBLER_400X_PROFILE.shiftLightRpm,
+  redlineRpm = DEFAULT_BIKE_PROFILE.redlineRpm,
+  redZoneRpm = DEFAULT_BIKE_PROFILE.shiftLightRpm,
+  shiftLightRpm = DEFAULT_BIKE_PROFILE.shiftLightRpm,
   units = 'metric',
   size = 240,
 }) => {

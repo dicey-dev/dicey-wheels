@@ -3,9 +3,9 @@ import type {
   BluetoothDeviceInfo, DtcCode, EcuInfo, GpsSample, ObdConnectionState, ObdLogEntry,
   ObdSnapshot, PidReading,
 } from '@/types';
-import { Elm327, type ElmTransport } from './elm327';
+import { ObdProtocol, type ObdTransport } from './obdProtocol';
 import { PID_REGISTRY } from './pidRegistry';
-import { VirtualScramblerTransport } from './virtualScrambler';
+import { VirtualBikeTransport } from './virtualBike';
 
 function emptySnapshot(): ObdSnapshot {
   return {
@@ -73,8 +73,8 @@ export class ObdManager {
   private ecu: EcuInfo | null = null;
   private logs: ObdLogEntry[] = [];
   private logId = 0;
-  private transport: ElmTransport | null = null;
-  private elm: Elm327 | null = null;
+  private transport: ObdTransport | null = null;
+  private protocol: ObdProtocol | null = null;
   private generation = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private pollGroups: ReturnType<typeof tiers> | null = null;
@@ -104,7 +104,7 @@ export class ObdManager {
   onDeviceFound(listener: Listener<BluetoothDeviceInfo>) { return this.devices.subscribe(listener); }
 
   getSimulatedGps(): GpsSample | null {
-    return this.state === 'connected' && this.transport instanceof VirtualScramblerTransport
+    return this.state === 'connected' && this.transport instanceof VirtualBikeTransport
       ? this.transport.getSimulatedGps() : null;
   }
 
@@ -156,7 +156,7 @@ export class ObdManager {
   }
 
   connectSimulator() {
-    return this.connect({ id: 'simulator', name: 'Virtual Triumph Scrambler 400X', address: 'simulator', transport: 'simulator' });
+    return this.connect({ id: 'simulator', name: 'Virtual Bike Simulator', address: 'simulator', transport: 'simulator' });
   }
 
   async connect(device: BluetoothDeviceInfo): Promise<void> {
@@ -165,7 +165,7 @@ export class ObdManager {
     if (session !== this.generation) return;
     this.device = device;
     this.setState('connecting');
-    const transport = device.transport === 'simulator' ? new VirtualScramblerTransport() : this.native;
+    const transport = device.transport === 'simulator' ? new VirtualBikeTransport() : this.native;
     this.transport = transport;
     try {
       if (device.transport !== 'simulator') {
@@ -181,7 +181,7 @@ export class ObdManager {
       }
       if (session !== this.generation) return;
       this.setState('initializing');
-      const elm = new Elm327({
+      const protocol = new ObdProtocol({
         sendCommand: async (cmd, timeout) => {
           if (session !== this.generation) throw new Error('Connection closed');
           this.log('tx', cmd);
@@ -191,9 +191,9 @@ export class ObdManager {
           return reply;
         },
       });
-      const ecu = await elm.initialize();
+      const ecu = await protocol.initialize();
       if (session !== this.generation) return;
-      this.elm = elm;
+      this.protocol = protocol;
       this.ecu = ecu;
       this.ecuChanges.emit(ecu);
       // The handshake is complete. Publish the ignition edge before the first PID batch.
@@ -228,8 +228,8 @@ export class ObdManager {
   }
 
   private async poll(session: number, groups: ReturnType<typeof tiers>, tick: number): Promise<void> {
-    const { elm, device, ecu } = this;
-    if (session !== this.generation || !elm || !device || !ecu || this.pollingInFlight) return;
+    const { protocol, device, ecu } = this;
+    if (session !== this.generation || !protocol || !device || !ecu || this.pollingInFlight) return;
     this.pollingInFlight = true;
     try {
       const { fast, medium, periodic, remaining } = groups;
@@ -243,7 +243,7 @@ export class ObdManager {
       const readings = { ...this.snapshot.rawReadings };
       let info = ecu;
       for (const pid of commands) {
-        const reading = await elm.readPid(pid);
+        const reading = await protocol.readPid(pid);
         if (session !== this.generation) return;
         if (!reading) {
           delete readings[pid];
@@ -262,7 +262,7 @@ export class ObdManager {
         }
       }
       if (tick && tick % 20 === 0 && !readings['0142']) {
-        info = { ...info, batteryVoltage: await elm.readVoltage() };
+        info = { ...info, batteryVoltage: await protocol.readVoltage() };
       }
       if (session !== this.generation) return;
       if (info !== ecu) {
@@ -298,7 +298,7 @@ export class ObdManager {
     this.pollingInFlight = false;
     this.subscriptions.splice(0).forEach(s => s.remove());
     const transport = this.transport;
-    this.transport = this.elm = this.device = this.ecu = null;
+    this.transport = this.protocol = this.device = this.ecu = null;
     this.snapshot = emptySnapshot();
     if (transport) {
       this.snapshots.emit(this.snapshot);
@@ -318,21 +318,21 @@ export class ObdManager {
     if (closing === this.generation) this.setState('disconnected');
   }
 
-  private requireElm(): Elm327 {
-    if (!this.elm) throw new Error('OBD adapter is disconnected');
-    return this.elm;
+  private requireProtocol(): ObdProtocol {
+    if (!this.protocol) throw new Error('OBD adapter is disconnected');
+    return this.protocol;
   }
 
   async sendRawCommand(cmd: string, timeoutMs = 4000) {
-    return this.requireElm().sendCommand(cmd, timeoutMs);
+    return this.requireProtocol().sendCommand(cmd, timeoutMs);
   }
   async readDtcs(): Promise<DtcCode[]> {
-    return this.requireElm().readDtcs();
+    return this.requireProtocol().readDtcs();
   }
   async clearDtcs(): Promise<boolean> {
-    const elm = this.requireElm();
-    const cleared = await elm.clearDtcs();
-    if (cleared && this.elm === elm && this.ecu) {
+    const protocol = this.requireProtocol();
+    const cleared = await protocol.clearDtcs();
+    if (cleared && this.protocol === protocol && this.ecu) {
       this.ecu = { ...this.ecu, milOn: false, dtcCount: 0 };
       this.ecuChanges.emit(this.ecu);
     }

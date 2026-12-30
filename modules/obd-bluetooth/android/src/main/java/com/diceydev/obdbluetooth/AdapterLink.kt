@@ -67,7 +67,7 @@ internal class AdapterLink(
         channel.connect()
         val input = channel.inputStream
         output = channel.outputStream
-        thread(name = "ELM327-SPP", isDaemon = true) {
+        thread(name = "OBD-SPP", isDaemon = true) {
           try {
             val bytes = ByteArray(1024)
             while (!closed) {
@@ -117,14 +117,14 @@ internal class AdapterLink(
       val part = incoming.poll(remaining, TimeUnit.MILLISECONDS) ?: break
       check(part.isNotEmpty()) { "Adapter disconnected" }
       reply.append(part.substringBefore('>'))
-      check(reply.length < 65536) { "ELM327 reply too large" }
+      check(reply.length < 65536) { "OBD adapter reply too large" }
       if ('>' in part) {
         val lines = reply.toString().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
         return lines.dropWhile { it.equals(cmd, ignoreCase = true) }.joinToString("\n")
       }
     }
     // A late prompt cannot safely be attributed to a subsequent command.
-    throw TimeoutException("Timed out waiting for ELM327 prompt")
+    throw TimeoutException("Timed out waiting for OBD adapter prompt")
   }
 
   @Synchronized

@@ -181,7 +181,7 @@ class RideRecordingService : Service() {
     return Notification.Action.Builder(Icon.createWithResource(this, icon), label, pending).build()
   }
 
-  // Wear OS excludes ongoing foreground-service notifications from bridging. Keep the
+  // Watch notification bridges exclude ongoing foreground-service notifications. Keep the
   // service notification local and update a separate, clearable notification in place.
   @SuppressLint("MissingPermission")
   private fun updateMirror(title: String, subtitle: String, state: String, mirror: Boolean) {
@@ -303,8 +303,8 @@ class RideRecordingService : Service() {
 
     /**
      * Registers both channels on app launch so Dicey Wheels appears immediately in
-     * Android notification settings and Samsung Galaxy Wearable, and uses a silent
-     * IMPORTANCE_DEFAULT channel for Wear OS bridging (IMPORTANCE_LOW is suppressed on Watch 7).
+     * Android notification settings and smartwatch companion apps, and uses a silent
+     * IMPORTANCE_DEFAULT channel for watch bridging (IMPORTANCE_LOW is suppressed on many watches).
      */
     fun ensureChannels(context: Context) {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -326,7 +326,7 @@ class RideRecordingService : Service() {
           "Watch Ride Controls",
           NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-          description = "Bridges live ride status and wrist actions (Pause, Highlight, Finish) to Galaxy Watch / Wear OS."
+          description = "Bridges live ride status and wrist actions (Pause, Highlight, Finish) to connected smartwatches."
           setSound(null, null)
           enableVibration(false)
           setShowBadge(false)

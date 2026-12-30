@@ -97,7 +97,7 @@ internal class BleUart(
       check(started) { "Cannot write BLE notification descriptor" }
       return@guarded
     }
-    error("No compatible ELM327 UART service")
+    error("No compatible OBD UART service")
   }
 
   override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: Descriptor, status: Int) = guarded {

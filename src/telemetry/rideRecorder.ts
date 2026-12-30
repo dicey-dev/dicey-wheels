@@ -10,7 +10,7 @@ import type {
   RideSummary,
   TelemetrySample,
 } from '@/types';
-import { DEFAULT_APP_SETTINGS, SCRAMBLER_400X_PROFILE } from '@/config/bikeProfile';
+import { DEFAULT_APP_SETTINGS, DEFAULT_BIKE_PROFILE } from '@/config/bikeProfile';
 import { buildRoutePreview, computeRideStats, createEmptyRideStats, type RidePause } from './rideStats';
 import { SensorFusionEngine } from './sensorFusion';
 import type { WatchBatch } from './watchMetrics';
@@ -106,7 +106,7 @@ export class RideRecorder {
     this.starting = true;
     try {
       const startedAt = options.nowMs ?? Date.now();
-      const bike = options.bikeProfile ?? SCRAMBLER_400X_PROFILE;
+      const bike = options.bikeProfile ?? DEFAULT_BIKE_PROFILE;
       const ride: RideSummary = {
         id: options.rideId ?? createRideId(startedAt),
         title: options.title?.trim() || defaultRideTitle(startedAt),
