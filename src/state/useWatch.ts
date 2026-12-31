@@ -6,6 +6,10 @@ import { WatchWindow } from '@/telemetry/watchMetrics';
 import { SimulatedWatch } from '@/obd/simulator';
 import type { AppSettings, ObdSnapshot, WatchConnectionState, WatchDeviceInfo } from '@/types';
 
+const RETRY_MS = 30_000;
+/** After a drop, give the watch a moment to advertise again before the first attempt. */
+const RETRY_AFTER_DROP_MS = 3_000;
+
 const DEMO_WATCH: WatchDeviceInfo = {
   id: 'simulator-watch',
   address: 'simulator-watch',
@@ -34,6 +38,8 @@ export function useWatch(
   const scan = useRef<WatchDeviceInfo[] | null>(null);
   const generation = useRef(0);
   const suspended = useRef(false);
+  const retryLink = useRef<(() => void) | null>(null);
+  const retryAt = useRef(0);
 
   const select = useCallback((next: WatchDeviceInfo | null, state: WatchConnectionState) => {
     device.current = next;
@@ -49,15 +55,30 @@ export function useWatch(
   useEffect(() => {
     const found = ObdBluetooth.addListener('onWatchFound', watch => {
       const results = scan.current;
-      if (!results || results.some(item => item.id === watch.id)) return;
-      results.push(watch);
+      if (!results) return;
+      // A watch is reported again once its scan response identifies it as Dicey Watch.
+      const known = results.findIndex(item => item.id === watch.id);
+      if (known >= 0) results[known] = watch;
+      else results.push(watch);
       setDiscovered([...results]);
     });
     const state = ObdBluetooth.addListener('onWatchState', event => {
       if (!device.current || device.current.isSimulator) return;
       // Explicit disconnects are already handled locally, possibly before a new selection.
+      if (event.companion) {
+        device.current = { ...device.current, companion: true, companionReady: true };
+        setWatchDevice(device.current);
+        return;
+      }
+      if (event.state === 'connected' && device.current.companionReady) {
+        // The link is being set up again after the watch app restarted.
+        device.current = { ...device.current, companionReady: false };
+        setWatchDevice(device.current);
+        return;
+      }
       if (event.state === 'error' || (event.state === 'disconnected' && event.message)) {
         select(null, event.state);
+        retryAt.current = Date.now() + RETRY_AFTER_DROP_MS;
       }
     });
     const hr = ObdBluetooth.addListener('onWatchHeartRate', packet => {
@@ -176,6 +197,7 @@ export function useWatch(
     const retry = async () => {
       if (busy || suspended.current || device.current || scan.current) return;
       busy = true;
+      retryAt.current = Date.now() + RETRY_MS;
       const attempt = generation.current;
       try {
         const status = await ObdBluetooth.getPermissionStatus();
@@ -190,18 +212,18 @@ export function useWatch(
       }
     };
     void retry();
+    retryLink.current = () => void retry();
     const radio = ObdBluetooth.addListener('onBluetoothStateChanged', ({ enabled }) => {
       if (enabled) void retry();
     });
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') void retry();
     });
-    const timer = setInterval(retry, 30_000);
     return () => {
       cancelled = true;
+      retryLink.current = null;
       radio.remove();
       foreground.remove();
-      clearInterval(timer);
     };
   }, [ready, simulator, autoConnectWatch, lastWatchId, lastWatchName, connectWatch]);
 
@@ -212,6 +234,8 @@ export function useWatch(
   }, []);
 
   const readHeartRate = useCallback((now: number, obd: ObdSnapshot | null) => {
+    // The heartbeat also drives reconnects, as JS timers stall with the phone locked in a pocket.
+    if (now >= retryAt.current) retryLink.current?.();
     if (device.current?.isSimulator && obd?.transport === 'simulator') {
       readings.current.push(simulatedWatch.current.read(now, obd.speedKmh ?? 0, obd.rpm, obd.throttlePct));
     }

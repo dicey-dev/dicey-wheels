@@ -24,7 +24,7 @@ export type WatchConnectionState =
 
 export type HeartRateZone = 1 | 2 | 3 | 4 | 5;
 
-export type WatchRideAction = 'pause_resume' | 'stay_paused' | 'stop' | 'highlight';
+export type WatchRideAction = 'start' | 'pause_resume' | 'stay_paused' | 'stop' | 'highlight';
 
 export interface WatchDeviceInfo {
   id: string;
@@ -33,6 +33,10 @@ export interface WatchDeviceInfo {
   rssi?: number | null;
   batteryPct?: number | null;
   isSimulator?: boolean;
+  /** Runs the Dicey Watch app, going by its Bluetooth advertisement. */
+  companion?: boolean;
+  /** Dicey Watch is connected and listening for ride telemetry. */
+  companionReady?: boolean;
 }
 
 export interface CalibrationOffsets {

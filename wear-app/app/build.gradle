@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.diceydev.diceywheels.watch'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.diceydev.diceywheels.watch"
+        minSdk 30
+        targetSdk 35
+        versionCode 5
+        versionName "0.3.2"
+    }
+
+    signingConfigs {
+        debug {
+            // Reuses the standard debug signing config so release sideloading works cleanly
+            // without requiring a separate keystore password.
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.wear:wear-ongoing:1.0.0'
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -18,3 +18,7 @@ yarn-error.*
 coverage/
 builds/
 *.apk
+wear-app/.gradle/
+wear-app/build/
+wear-app/app/build/
+wear-app/local.properties

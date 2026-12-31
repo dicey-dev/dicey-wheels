@@ -3,7 +3,7 @@ import { Alert, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ActionButton, errorText } from '@/components/live/shared';
 import { RiderCard } from '@/components/live/RiderCard';
-import type { AppContextValue } from '@/state/AppContext';
+import { useAppState, type AppContextValue } from '@/state/AppContext';
 import { colors, radii, spacing } from '@/theme/colors';
 import { body, label, numeral } from '@/theme/typography';
 import type { WatchDeviceInfo } from '@/types';
@@ -11,13 +11,41 @@ import { DeviceRow } from './DeviceRow';
 import { saveSettings, Section, ToggleRow } from './ui';
 
 const GUIDE = [
-  'On your smartwatch, open an app that broadcasts heart rate over Bluetooth LE (Heart Rate Service 0x180D).',
-  'Start the broadcast and keep it running while you ride.',
-  'Tap Scan watches below and pick your watch or heart-rate sensor.',
+  'Open Dicey Watch on your Galaxy Watch and tap START LIVE.',
+  'Tap Scan watches below, then pick your watch.',
+  'Ride. You can go back to your watch face; the broadcast keeps running.',
 ];
 
 function isWatch(device: WatchDeviceInfo) {
-  return /watch|wear|heart|hr|band|strap|pulse/i.test(device.name);
+  return device.companion || /dicey|watch|wear|heart|hr|band|strap|pulse/i.test(device.name);
+}
+
+/** Shown only once Dicey Watch is listening, so the rider knows the wrist controls will work. */
+function CompanionBadge() {
+  const { watchDevice, heartRateBpm, watchBatteryPct } = useAppState();
+  if (!watchDevice?.companion) return null;
+  const ready = watchDevice.companionReady === true;
+  const heart = heartRateBpm === null ? '—' : String(Math.round(heartRateBpm));
+  const battery = watchBatteryPct === null ? '—' : `${Math.round(watchBatteryPct)}%`;
+  return (
+    <View style={[styles.badge, ready && styles.badgeReady]} accessible
+      accessibilityLabel={`Dicey Watch ${ready ? 'ready' : 'connecting'}. Heart rate ${heart}. Battery ${battery}.`}>
+      <Ionicons name="watch-outline" size={22} color={ready ? colors.accent : colors.textMuted} />
+      <View style={styles.flex}>
+        <Text style={styles.status}>{ready ? 'Dicey Watch ready' : 'Setting up Dicey Watch…'}</Text>
+        <Text style={styles.note}>
+          {ready ? 'Speed, RPM and ride controls are on your wrist.' : 'Heart rate is already live.'}
+        </Text>
+      </View>
+      <View style={styles.badgeReadings}>
+        <View style={styles.badgeHeartRow}>
+          <Ionicons name="heart" size={14} color={heartRateBpm === null ? colors.textMuted : colors.hr} />
+          <Text style={[styles.badgeHeart, heartRateBpm === null && styles.missing]}>{heart}</Text>
+        </View>
+        <Text style={styles.badgeBattery}>{battery}</Text>
+      </View>
+    </View>
+  );
 }
 
 export const WatchSection = memo(function WatchSection({
@@ -32,7 +60,9 @@ export const WatchSection = memo(function WatchSection({
   const [pending, setPending] = useState<string | null>(null);
   const connected = watchState === 'connected';
   const scanning = searching || watchState === 'scanning';
-  const busy = pending !== null || watchState === 'connecting';
+  // Auto-connect works quietly in the background and must not lock the rider out of scanning.
+  const busy = pending !== null;
+  const nearby = [...discoveredWatches].sort((a, b) => Number(b.companion ?? false) - Number(a.companion ?? false));
 
   // Leaving the Garage should not keep the radio scanning.
   const stopOnExit = useRef<(() => void) | null>(null);
@@ -82,6 +112,7 @@ export const WatchSection = memo(function WatchSection({
     <Section title="Smartwatch & HR">
       {connected ? (
         <View style={styles.connected}>
+          <CompanionBadge />
           <RiderCard />
           <ActionButton label="Disconnect watch" busy={pending === 'disconnect'} disabled={busy}
             onPress={() => void disconnect()} />
@@ -97,8 +128,8 @@ export const WatchSection = memo(function WatchSection({
               </Text>
               <Text style={styles.hint}>
                 {watchState === 'error'
-                  ? 'Check that the broadcaster is still running, then scan again.'
-                  : 'The watch only streams heart rate while a broadcaster app is running on it.'}
+                  ? 'Check that Dicey Watch is still live, then scan again.'
+                  : 'Live heart rate, speed and ride controls on your wrist.'}
               </Text>
             </View>
           </View>
@@ -110,23 +141,24 @@ export const WatchSection = memo(function WatchSection({
               </View>
             ))}
             <Text style={styles.note}>
-              RR intervals appear when the broadcaster sends them. Many send BPM only.
+              Heart-rate straps and other watch apps that broadcast over Bluetooth (0x180D) work too, for
+              heart rate only.
             </Text>
           </View>
           {(scanning || discoveredWatches.length > 0) && (
             <View>
               <Text style={styles.kicker}>{scanning ? 'Searching…' : 'Nearby'}</Text>
-              {discoveredWatches.map(device => (
+              {nearby.map(device => (
                 <DeviceRow key={device.id} name={device.name || device.address} likely={isWatch(device)}
-                  detail={`${device.address}${device.rssi != null ? ` · ${device.rssi} dBm` : ''}`}
+                  detail={`${device.companion ? 'Dicey Watch app' : device.address}${device.rssi != null ? ` · ${device.rssi} dBm` : ''}`}
                   busy={busy} connecting={pending === device.id} onPress={() => void connect(device)} />
               ))}
             </View>
           )}
           {searched && !scanning && discoveredWatches.length === 0 && (
             <Text style={styles.hint}>
-              No heart-rate broadcast found. Bluetooth pairing alone does not send heart rate; start the
-              broadcaster on the watch and scan again.
+              Nothing found. Pairing alone does not send heart rate: tap START LIVE in Dicey Watch, check
+              that the watch says LIVE, then scan again.
             </Text>
           )}
           <ActionButton label={scanning ? 'Stop scan' : 'Scan watches'} busy={busy} variant={scanning ? 'secondary' : 'primary'}
@@ -134,7 +166,7 @@ export const WatchSection = memo(function WatchSection({
         </View>
       )}
       <ToggleRow label="Watch controls"
-        detail="Live ride on your wrist with pause, highlight and stop. Works without heart rate."
+        detail="Ride notification with pause, highlight and stop, for watches without the Dicey Watch app."
         value={settings.watchMirrorEnabled}
         onChange={watchMirrorEnabled => saveSettings(updateSettings, { watchMirrorEnabled })} />
       <ToggleRow label="Auto-connect watch"
@@ -158,5 +190,15 @@ const styles = StyleSheet.create({
   marker: { ...numeral, color: colors.accent, fontSize: 13, lineHeight: 19, width: 12 },
   note: { ...body, color: colors.textMuted, fontSize: 12 },
   hint: body,
+  missing: { color: colors.textMuted },
+  badge: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg,
+    borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.bg,
+  },
+  badgeReady: { borderColor: colors.accent, backgroundColor: colors.accentMuted },
+  badgeReadings: { alignItems: 'flex-end', gap: spacing.xs },
+  badgeHeartRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  badgeHeart: { ...numeral, color: colors.hr, fontSize: 16 },
+  badgeBattery: { ...numeral, color: colors.textSecondary, fontSize: 12 },
   kicker: label,
 });

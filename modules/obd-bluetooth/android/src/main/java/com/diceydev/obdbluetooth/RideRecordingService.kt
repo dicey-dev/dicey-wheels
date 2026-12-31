@@ -113,14 +113,25 @@ class RideRecordingService : Service() {
     ensureNotificationChannel()
     val notification = buildNotification(title, subtitle)
 
+    var locationAllowed = true
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(NOTIFICATION_ID, notification, resolveForegroundServiceTypes())
+      val types = resolveForegroundServiceTypes()
+      try {
+        startForeground(NOTIFICATION_ID, notification, types)
+      } catch (e: SecurityException) {
+        // Android 14 refuses the location type to a ride started from the watch while the phone
+        // app is in the background. Record without GPS; updateMirror() adds it once allowed.
+        val fallback = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION.inv()
+        if (fallback == 0 || fallback == types) throw e
+        locationAllowed = false
+        startForeground(NOTIFICATION_ID, notification, fallback)
+      }
     } else {
       startForeground(NOTIFICATION_ID, notification)
     }
 
     acquireWakeLock()
-    startNativeLocationUpdates()
+    if (locationAllowed) startNativeLocationUpdates()
 
     if (!running) {
       running = true
