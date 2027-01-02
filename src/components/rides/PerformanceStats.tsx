@@ -7,7 +7,7 @@ import {
 } from '@/config/bikeProfile';
 import { hasMeasuredObdSpeed } from '@/telemetry/rideStats';
 import { colors, spacing } from '@/theme/colors';
-import { label as labelText, numeral } from '@/theme/typography';
+import { fonts, label as labelText, numeral } from '@/theme/typography';
 import type { RideStats, UnitSystem } from '@/types';
 import type { Moment } from './moments';
 
@@ -113,14 +113,14 @@ export const PerformanceStats = memo(function PerformanceStats({ stats: s, peaks
 const styles = StyleSheet.create({
   content: { gap: spacing.xxl },
   group: { gap: spacing.md },
-  groupTitle: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  groupTitle: { color: colors.text, fontSize: 14, fontFamily: fonts.semibold },
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.lg },
   cell: { width: '50%', paddingRight: spacing.md, gap: 3 },
   pin: { position: 'absolute', top: 0, right: spacing.lg },
   label: labelText,
   value: { ...numeral, fontSize: 19 },
   missing: { color: colors.textMuted },
-  unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
-  secondary: { color: colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
+  unit: { color: colors.textMuted, fontSize: 12, fontFamily: fonts.medium },
+  secondary: { color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
   pressed: { opacity: 0.6 },
 });

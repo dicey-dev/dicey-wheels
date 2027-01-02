@@ -11,6 +11,7 @@ import {
   tempUnitLabel,
 } from '@/config/bikeProfile';
 import { colors, radii, spacing } from '@/theme/colors';
+import { fonts } from '@/theme/typography';
 import { AppSettings, EcuInfo, ObdSnapshot } from '@/types';
 import {
   BATTERY_WARNING_V,
@@ -72,13 +73,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ snapshot, ecuInfo, s
       : coolantTempC >= COOLANT_DANGER_C
         ? { alertColor: colors.red, subtitle: 'Overheating. Stop safely.' }
         : coolantTempC >= COOLANT_WARNING_C
-          ? { alertColor: colors.amber, subtitle: 'Running hot' }
+          ? { alertColor: colors.warning, subtitle: 'Running hot' }
           : { subtitle: coolantTempC < 60 ? 'Warming up' : 'Normal' };
   const battery: Partial<TelemetryCardProps> =
     batteryVoltage === null
       ? { subtitle: 'Not reported' }
       : batteryVoltage < BATTERY_WARNING_V
-        ? { alertColor: colors.amber, subtitle: 'Low voltage' }
+        ? { alertColor: colors.warning, subtitle: 'Low voltage' }
         : { subtitle: 'Normal' };
 
   return (
@@ -196,7 +197,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
     paddingHorizontal: spacing.lg,
   },
-  lightText: { color: colors.text, fontSize: 14, fontWeight: '600', flex: 1 },
+  lightText: { color: colors.text, fontSize: 14, fontFamily: fonts.medium, flex: 1 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.xl, paddingTop: spacing.xs },
   cell: { flexDirection: 'row', paddingRight: spacing.lg },
 });

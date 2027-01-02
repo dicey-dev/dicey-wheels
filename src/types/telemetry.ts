@@ -6,6 +6,7 @@ export type HeatmapMetric =
   | 'accel'
   | 'throttle'
   | 'coolant'
+  | 'elevation'
   | 'hr'
   | 'hrv';
 
@@ -60,6 +61,7 @@ export interface OverlayTelemetryPayload {
   rpm: number | null;
   rpmText: string;
   redlineRpm: number;
+  /** 0 while the rider has the shift light off. */
   shiftLightRpm: number;
   coolantText: string;
   accelText: string;
@@ -244,6 +246,8 @@ export interface AppSettings {
   mapStyle: MapStyleId;
   keepScreenAwake: boolean;
   shiftLightEnabled: boolean;
+  /** Shows the floating HUD by itself when the rider leaves the app mid-ride. */
+  autoHudEnabled: boolean;
   watchMirrorEnabled: boolean;
   autoConnectWatch: boolean;
   lastWatchId: string | null;

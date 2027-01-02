@@ -69,6 +69,10 @@ class WatchTelemetryService : Service(), SensorEventListener {
     private var ignoreHeartUntilMs = 0L
     private var lastTelemetryAtMs = 0L
     private var shownSummary: String? = null
+    private val rideStart = RideStart()
+    private val tileStore by lazy { WatchTileStateStore(this) }
+    private var savedTile: WatchTileSnapshot? = null
+    private var tileSavedAtMs = 0L
 
     // Random start: a restarted service must not repeat the sequence number the phone last saw.
     private var actionSeq = Random.nextInt(256)
@@ -101,6 +105,13 @@ class WatchTelemetryService : Service(), SensorEventListener {
                 lastTelemetryAtMs = 0L
                 update { it.copy(telemetry = it.telemetry.withoutReadings(), telemetryStale = true) }
             }
+            if (rideStart.expire(now)) {
+                Haptics.play(this@WatchTelemetryService, Haptics.Pattern.ERROR)
+                update { it.copy(start = rideStart.phase) }
+            }
+            // The Bluetooth stack can refuse a notification outright; try again until time runs out.
+            dispatchStart()
+            if (state.riding && now - tileSavedAtMs >= TILE_SAVE_MS) saveTile()
             main.postDelayed(this, 1000L)
         }
     }
@@ -121,12 +132,19 @@ class WatchTelemetryService : Service(), SensorEventListener {
             running = true
             instance = this
             acquireWakeLock()
-            update { WatchState(broadcasting = true, batteryPct = it.batteryPct) }
+            restore(this)
+            update {
+                WatchState(
+                    broadcasting = true, batteryPct = it.batteryPct,
+                    lastKnownRide = it.lastKnownRide, lastRideSec = it.lastRideSec
+                )
+            }
             registerReceivers()
             startSensors()
             startRadio()
             main.postDelayed(tick, 1000L)
         }
+        if (intent?.action == ACTION_START_RIDE) armStart()
         return START_STICKY
     }
 
@@ -142,7 +160,11 @@ class WatchTelemetryService : Service(), SensorEventListener {
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        state = WatchState(batteryPct = state.batteryPct)
+        state = WatchState(
+            batteryPct = state.batteryPct, lastKnownRide = state.lastKnownRide, lastRideSec = state.lastRideSec
+        )
+        saveTile()
+        DiceyTileService.requestUpdate(this)
         super.onDestroy()
     }
 
@@ -228,12 +250,35 @@ class WatchTelemetryService : Service(), SensorEventListener {
         return sent
     }
 
+    /** One tap on START: sent now if the phone is listening, otherwise as soon as it is. */
+    private fun armStart() {
+        // With a ride under way the rider needs the phone back, not a second start.
+        if (state.riding || state.phoneLost) return
+        rideStart.arm(SystemClock.elapsedRealtime())
+        update { it.copy(start = rideStart.phase) }
+        dispatchStart()
+    }
+
+    private fun dispatchStart() {
+        val companion = state.link == Link.COMPANION
+        if (rideStart.onLink(companion, SystemClock.elapsedRealtime()) { sendAction(BleProtocol.ACTION_START) }) {
+            Haptics.play(this, Haptics.Pattern.TAP)
+        }
+        if (state.start != rideStart.phase) update { it.copy(start = rideStart.phase) }
+    }
+
+    private fun cancelStart() {
+        rideStart.cancel()
+        update { it.copy(start = rideStart.phase) }
+    }
+
     private fun onTelemetry(frame: BleProtocol.RideTelemetryFrame) {
         // Only announce changes the rider can feel happen, not the state found on connecting.
         val previous = if (lastTelemetryAtMs > 0L || state.telemetryStale) state.telemetry.rideState else frame.rideState
         lastTelemetryAtMs = SystemClock.elapsedRealtime()
-        update { it.copy(telemetry = frame, telemetryStale = false) }
-        if (previous == frame.rideState) return
+        val answered = frame.rideState != BleProtocol.STATE_IDLE && rideStart.onRiding()
+        update { it.withFrame(frame, System.currentTimeMillis()).copy(start = rideStart.phase) }
+        if (previous == frame.rideState && !answered) return
         Haptics.play(
             this,
             when (frame.rideState) {
@@ -242,6 +287,15 @@ class WatchTelemetryService : Service(), SensorEventListener {
                 else -> Haptics.Pattern.RIDE_PAUSED
             }
         )
+    }
+
+    // Tile
+
+    private fun saveTile() {
+        val snapshot = WatchTileSnapshot.of(state)
+        savedTile = snapshot
+        tileSavedAtMs = SystemClock.elapsedRealtime()
+        tileStore.write(snapshot)
     }
 
     // Bluetooth
@@ -289,10 +343,14 @@ class WatchTelemetryService : Service(), SensorEventListener {
             else -> Link.NONE
         }
         if (link != Link.COMPANION) lastTelemetryAtMs = 0L
-        update {
-            if (link == Link.COMPANION) it.copy(link = link)
-            else it.copy(link = link, telemetry = BleProtocol.RideTelemetryFrame(), telemetryStale = false)
-        }
+        update { it.withLink(link) }
+        dispatchStart()
+    }
+
+    private fun reconnect() {
+        if (state.link == Link.COMPANION) return
+        radioFailures = 0
+        startRadio()
     }
 
     /** One GATT server plus its advertisement. Replaced as a whole whenever Bluetooth restarts. */
@@ -600,7 +658,7 @@ class WatchTelemetryService : Service(), SensorEventListener {
             .setContentTitle("Dicey Watch")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat_dicey)
-            .setColor(0xFF38BDF8.toInt())
+            .setColor(CarbonChrono.EMERALD)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
@@ -626,6 +684,10 @@ class WatchTelemetryService : Service(), SensorEventListener {
             // Posting is a no-op when the rider declined notifications.
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(summary))
         }
+        if (WatchTileSnapshot.of(state).differsFrom(savedTile)) {
+            saveTile()
+            DiceyTileService.requestUpdate(this)
+        }
     }
 
     companion object {
@@ -633,6 +695,9 @@ class WatchTelemetryService : Service(), SensorEventListener {
         private const val CHANNEL_ID = "dicey_watch_telemetry"
         private const val NOTIFICATION_ID = 5001
         private const val ACTION_STOP = "com.diceydev.diceywheels.watch.ACTION_STOP"
+        private const val ACTION_START_RIDE = "com.diceydev.diceywheels.watch.ACTION_START_RIDE"
+        /** How old the elapsed time may be if the process dies mid-ride. */
+        private const val TILE_SAVE_MS = 15_000L
         private const val SERVICE_TIMEOUT_MS = 5_000L
         private const val TELEMETRY_FRESH_MS = 6_000L
         private const val OFF_WRIST_HOLD_MS = 5_000L
@@ -659,6 +724,43 @@ class WatchTelemetryService : Service(), SensorEventListener {
 
         fun start(context: Context) =
             context.startForegroundService(Intent(context, WatchTelemetryService::class.java))
+
+        /** Starts broadcasting if need be and begins a ride once the phone listens. */
+        fun startRide(context: Context) = context.startForegroundService(
+            Intent(context, WatchTelemetryService::class.java).setAction(ACTION_START_RIDE)
+        )
+
+        /** Cancels a start that is still waiting, and the broadcast too if nobody is using it. */
+        fun cancelStart(context: Context) {
+            instance?.cancelStart()
+            if (state.link == Link.NONE) stop(context)
+        }
+
+        /** Advertises afresh, or starts broadcasting, to get a lost phone back. */
+        fun reconnect(context: Context) {
+            instance?.reconnect() ?: start(context)
+        }
+
+        /** For a phone that will not come back. The ride itself stays on the phone. */
+        fun forgetRide(context: Context) {
+            state = state.copy(lastKnownRide = null)
+            WatchTileStateStore(context).write(WatchTileSnapshot.of(state))
+            DiceyTileService.requestUpdate(context)
+            stop(context)
+        }
+
+        /** Picks up the last known ride after the process was killed. */
+        fun restore(context: Context) {
+            if (instance?.running == true && state.broadcasting) return
+            val saved = WatchTileStateStore(context).read()
+            state = state.copy(
+                lastKnownRide = saved.ride?.takeUnless { it.expired(System.currentTimeMillis()) },
+                lastRideSec = saved.lastRideSec
+            )
+        }
+
+        /** Stores current numbers for the Tile. Returns false when no service is running. */
+        fun saveTileSnapshot(): Boolean = instance?.saveTile() != null
 
         fun stop(context: Context) = context.stopService(Intent(context, WatchTelemetryService::class.java))
 

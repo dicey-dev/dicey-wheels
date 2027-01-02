@@ -6,7 +6,7 @@ applyKotlinExpoModulesCorePlugin()
 useCoreDependencies()
 
 group = 'com.diceydev.obdbluetooth'
-version = '0.3.0'
+version = '0.4.0'
 
 android {
   namespace 'com.diceydev.obdbluetooth'
@@ -14,9 +14,13 @@ android {
   defaultConfig {
     minSdkVersion safeExtGet('minSdkVersion', 24)
     targetSdkVersion safeExtGet('targetSdkVersion', 35)
+    // Share card street maps. Get a key at https://carto.com/basemaps/apikey and keep it out of git.
+    resValue 'string', 'dicey_carto_key', (findProperty('diceyCartoKey') ?: '').toString()
   }
 }
 
 dependencies {
   testImplementation 'junit:junit:4.13.2'
+  // android.jar only stubs org.json in local tests.
+  testImplementation 'org.json:json:20180813'
 }

@@ -3,7 +3,7 @@ import { Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View }
 import { Ionicons } from '@expo/vector-icons';
 import { PID_REGISTRY } from '@/obd';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, code, label as labelText, numeral } from '@/theme/typography';
+import { body, code, fonts, label as labelText, numeral } from '@/theme/typography';
 import { EcuInfo, ObdSnapshot, PidCategory, PidReading } from '@/types';
 import { tapHaptic } from './shared';
 
@@ -282,7 +282,7 @@ const styles = StyleSheet.create({
   summaryValue: { ...numeral, fontSize: 24 },
   summaryLive: { color: colors.green },
   protocol: { flex: 1 },
-  protocolValue: { color: colors.text, fontSize: 13, fontWeight: '600', marginTop: spacing.xs },
+  protocolValue: { color: colors.text, fontSize: 13, fontFamily: fonts.medium, marginTop: spacing.xs },
   search: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -295,7 +295,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
   },
-  searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
+  searchInput: { flex: 1, color: colors.text, fontSize: 15, fontFamily: fonts.regular, paddingVertical: spacing.sm },
   chips: { gap: spacing.xs, paddingHorizontal: spacing.lg },
   chip: {
     minHeight: 38,
@@ -304,19 +304,19 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
   },
   chipSelected: { backgroundColor: colors.accentMuted },
-  chipText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
-  chipTextSelected: { color: colors.accentBright, fontWeight: '700' },
+  chipText: { color: colors.textSecondary, fontSize: 13, fontFamily: fonts.medium },
+  chipTextSelected: { color: colors.accentBright, fontFamily: fonts.semibold },
   list: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl },
   empty: { ...body, textAlign: 'center', paddingVertical: spacing.xxxl },
   sectionHeader: {
     color: colors.text,
     fontSize: 14,
-    fontWeight: '700',
+    fontFamily: fonts.semibold,
     paddingTop: spacing.lg,
     paddingBottom: spacing.sm,
     backgroundColor: colors.bg,
   },
-  sectionCount: { color: colors.textMuted, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  sectionCount: { color: colors.textMuted, fontFamily: fonts.medium, fontVariant: ['tabular-nums'] },
   row: {
     paddingVertical: 14,
     gap: 6,
@@ -327,12 +327,12 @@ const styles = StyleSheet.create({
   rowTop: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md },
   rowBottom: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
   pid: { ...code, color: colors.accent, width: 36 },
-  name: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
+  name: { flex: 1, color: colors.text, fontSize: 14, fontFamily: fonts.medium },
   value: { ...numeral, maxWidth: '45%', fontSize: 18, textAlign: 'right' },
-  valueText: { fontSize: 13 },
-  unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
-  waiting: { color: colors.textSecondary, fontSize: 12 },
-  meta: { ...numeral, color: colors.textMuted, fontSize: 11, fontWeight: '400' },
+  valueText: { fontSize: 13, fontFamily: fonts.regular },
+  unit: { color: colors.textMuted, fontSize: 12, fontFamily: fonts.medium },
+  waiting: { color: colors.textSecondary, fontSize: 12, fontFamily: fonts.regular },
+  meta: { ...numeral, color: colors.textMuted, fontSize: 11, fontFamily: fonts.regular },
   range: { marginLeft: 48 },
   hex: { ...code, fontSize: 11, flexShrink: 1 },
 });

@@ -5,14 +5,17 @@ import {
   distanceUnitLabel,
   elevationUnitLabel,
   formatDuration,
+  shortDuration,
   speedUnitLabel,
 } from '@/config/bikeProfile';
-import { getMetricColor, getMetricValue } from '@/components/map/heatmapUtils';
+import { getMetricColor, getMetricValue, rideMetricRange } from '@/components/map/heatmapUtils';
 import { hasMeasuredObdSpeed, hasValidPosition } from '@/telemetry/rideStats';
 import type { RideDetail, TelemetrySample, UnitSystem } from '@/types';
 
 export type ShareCardFormat = 'story_9_16' | 'wide_16_9';
+/** Shown to riders as Real Map, Photo and Sticker. */
 export type ShareCardStyle = 'obsidian' | 'photo' | 'transparent';
+/** Shown to riders as Heat, Emerald and White. */
 export type ShareRouteColorMode = 'heatmap' | 'cyan' | 'white';
 
 export interface ShareCardOptions {
@@ -33,6 +36,22 @@ export interface ShareRoutePoint {
   color: string;
   segment: number;
   highlight: boolean;
+  /** Where the point really is, so the card can be drawn on a street map. */
+  lat?: number;
+  lon?: number;
+}
+
+export interface ShareMapBounds {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
+export interface ShareProfileBar {
+  /** Height within the strip, 0 to 1. */
+  norm: number;
+  color: string;
 }
 
 export interface ShareCardStat {
@@ -59,14 +78,18 @@ export interface ShareCardSpec {
   stats: ShareCardStat[];
   secondaryPills: ShareCardStat[];
   caption: string;
+  mapBounds?: ShareMapBounds | null;
+  profileBars?: ShareProfileBar[];
+  profileLabel?: string;
 }
 
-const ROUTE_CYAN = '#38BDF8';
+const ROUTE_EMERALD = '#34D399';
 const ROUTE_WHITE = '#F8FAFC';
-const COLOR_ACCENT = '#38BDF8';
-const COLOR_GREEN = '#22C55E';
-const COLOR_RED = '#F43F5E';
-const COLOR_HR = '#FB7185';
+const COLOR_GREEN = '#34D399';
+const COLOR_RED = '#EF4444';
+const COLOR_HR = '#F43F5E';
+/** Bars in the strip under the title: one per kilometre of a 42 km ride. */
+export const PROFILE_BAR_COUNT = 42;
 const MAX_ROUTE_POINTS = 240;
 
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
@@ -86,11 +109,11 @@ export function buildNormalizedRoute(
   colorMode: ShareRouteColorMode,
   hasSpeed: boolean,
   maxPoints = MAX_ROUTE_POINTS
-): { points: ShareRoutePoint[]; aspect: number } {
+): { points: ShareRoutePoint[]; aspect: number; bounds: ShareMapBounds | null } {
   type PositionedSample = TelemetrySample & { latitude: number; longitude: number };
   const valid = samples.filter((s): s is PositionedSample => hasValidPosition(s));
   if (valid.length === 0) {
-    return { points: [], aspect: 1 };
+    return { points: [], aspect: 1, bounds: null };
   }
 
   let selected: PositionedSample[];
@@ -144,12 +167,12 @@ export function buildNormalizedRoute(
     colorMode === 'heatmap' && !hasSpeed ? 'cyan' : colorMode;
 
   const points: ShareRoutePoint[] = projected.map(({ sample, px, py }) => {
-    let color = ROUTE_CYAN;
+    let color = ROUTE_EMERALD;
     if (effectiveMode === 'white') {
       color = ROUTE_WHITE;
     } else if (effectiveMode === 'heatmap') {
       const speed = getMetricValue(sample, 'speed');
-      color = speed !== null ? getMetricColor(speed, 'speed') : ROUTE_CYAN;
+      color = speed !== null ? getMetricColor(speed, 'speed') : ROUTE_EMERALD;
     }
     return {
       x: (px - minX + padX) / maxSpan,
@@ -157,10 +180,68 @@ export function buildNormalizedRoute(
       color,
       segment: sample.segmentIndex ?? 0,
       highlight: sample.isHighlight === true,
+      // Five decimals is about a metre; more would only make the payload longer.
+      lat: Number(sample.latitude.toFixed(5)),
+      lon: Number(sample.longitude.toFixed(5)),
     };
   });
 
-  return { points, aspect };
+  const lats = points.map((p) => p.lat!);
+  const lons = points.map((p) => p.lon!);
+  const bounds: ShareMapBounds = {
+    minLat: Math.min(...lats), maxLat: Math.max(...lats), minLon: Math.min(...lons), maxLon: Math.max(...lons),
+  };
+  return { points, aspect, bounds };
+}
+
+/**
+ * The ride as a strip of bars, each an equal share of its distance. Shows pace, or the climb when the
+ * rider hides their speed or the bike never reported one. Empty when the ride recorded neither.
+ */
+export function buildProfileBars(
+  samples: TelemetrySample[],
+  colorMode: ShareRouteColorMode,
+  showPace: boolean,
+  count = PROFILE_BAR_COUNT
+): { bars: ShareProfileBar[]; label?: string } {
+  const metric = showPace ? 'speed' : 'elevation';
+  const readings = samples.flatMap((sample) => {
+    const value = getMetricValue(sample, metric);
+    return value === null ? [] : [{ value, km: sample.distanceKm, ms: sample.elapsedMs }];
+  });
+  if (readings.length < 2) return { bars: [] };
+  const first = readings[0];
+  const last = readings[readings.length - 1];
+  // Without any distance, time still tells the story in order.
+  const byDistance = last.km > first.km;
+  const at = (reading: (typeof readings)[number]) => (byDistance ? reading.km : reading.ms);
+  const span = at(last) - at(first);
+  if (span <= 0) return { bars: [] };
+
+  const sums = new Array<number>(count).fill(0);
+  const counts = new Array<number>(count).fill(0);
+  for (const reading of readings) {
+    const slot = Math.max(0, Math.min(count - 1, Math.floor(((at(reading) - at(first)) / span) * count)));
+    sums[slot] += reading.value;
+    counts[slot]++;
+  }
+  // A short ride can leave a slice without a sample; it holds the last reading rather than dropping to zero.
+  const values: number[] = [];
+  for (let i = 0; i < count; i++) values.push(counts[i] ? sums[i] / counts[i] : values[i - 1] ?? first.value);
+
+  const high = Math.max(...values);
+  const low = showPace ? 0 : Math.min(...values);
+  // Gentle terrain stays gentle: under 40 m of climb never fills the strip.
+  const reach = showPace ? Math.max(high, 1) : Math.max(high - low, 40);
+  const range = rideMetricRange(samples, metric);
+  return {
+    bars: values.map((value) => ({
+      norm: Math.max(0, Math.min(1, (value - low) / reach)),
+      color: colorMode === 'white' ? ROUTE_WHITE
+        : colorMode === 'cyan' ? ROUTE_EMERALD : getMetricColor(value, metric, range),
+    })),
+    label: showPace ? 'PACE PROFILE' : 'ELEVATION PROFILE',
+  };
 }
 
 export function buildShareCaption(
@@ -205,11 +286,13 @@ export function buildShareCardSpec(
   const width = format === 'story_9_16' ? 1080 : 1200;
   const height = format === 'story_9_16' ? 1920 : 675;
 
-  const { points: routePoints, aspect: routeAspect } = buildNormalizedRoute(
+  const { points: routePoints, aspect: routeAspect, bounds: mapBounds } = buildNormalizedRoute(
     ride.samples,
     routeColorMode,
     hasSpeed
   );
+
+  const profile = buildProfileBars(ride.samples, routeColorMode, hasSpeed && !hideTopSpeed);
 
   const primaryStats: ShareCardStat[] = [
     {
@@ -221,7 +304,7 @@ export function buildShareCardSpec(
     {
       key: 'duration',
       label: 'TIME',
-      value: formatDuration(stats.durationMs),
+      value: shortDuration(stats.durationMs),
     },
   ];
 
@@ -231,7 +314,6 @@ export function buildShareCardSpec(
       label: 'TOP SPEED',
       value: Math.round(convertSpeed(stats.topSpeedKmh, units)).toString(),
       unit: speedUnitLabel(units),
-      accentColor: COLOR_ACCENT,
     });
   }
 
@@ -320,5 +402,8 @@ export function buildShareCardSpec(
     stats: primaryStats,
     secondaryPills: secondaryPills.slice(0, 3),
     caption: buildShareCaption(ride, { units, hideTopSpeed, showHeartRate }),
+    mapBounds,
+    profileBars: profile.bars,
+    profileLabel: profile.label,
   };
 }

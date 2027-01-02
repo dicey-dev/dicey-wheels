@@ -1,5 +1,6 @@
 package com.diceydev.diceywheels.watch
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.BlurMaskFilter
@@ -12,25 +13,31 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
+import androidx.core.content.res.ResourcesCompat
 import com.diceydev.diceywheels.watch.WatchState.Issue
-import com.diceydev.diceywheels.watch.WatchState.Link
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * The whole watch UI: a bezel-hugging gauge, one large number and glove-sized buttons on true black.
- * Geometry comes from [CockpitLayout], so 432 px and 480 px displays look the same.
+ * The whole watch UI. Riding has two pages, the gauge and the controls; everything else is one
+ * calm screen with one primary action. [CockpitLogic] decides what is shown and [CockpitLayout]
+ * where, so 432 px and 480 px displays look the same and this class only draws and listens.
  */
 @SuppressLint("ViewConstructor")
 class ObsidianCockpitView(context: Context, private val actions: Actions) : View(context) {
 
     interface Actions {
-        fun startBroadcast()
+        /** Starts a ride, bringing up the broadcast and waiting for the phone as needed. */
+        fun startRide()
+        fun cancelStart()
+        fun shareHeartRate()
         fun stopBroadcast()
+        fun reconnect()
+        fun forgetRide()
         fun resolve(prompt: Prompt)
         /** Returns false when no phone is listening. */
         fun ride(code: Byte): Boolean
@@ -44,42 +51,41 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
         BLUETOOTH_OFF("Bluetooth is off", listOf("Turn it on to reach", "your phone"), "TURN ON")
     }
 
-    private enum class Icon { HEART, STAR, PAUSE, PLAY, STOP }
+    private enum class Icon { HEART, STAR, PAUSE, PLAY, FLAG }
 
-    private class Button(
-        val id: String,
-        val box: Box,
-        val label: String? = null,
-        val icon: Icon? = null,
-        val color: Int = TEXT,
-        val fill: Int = SURFACE,
-        val border: Int = BORDER,
-        val onTap: () -> Unit
+    private class Look(
+        val label: String, val fill: Int, val color: Int, val icon: Icon? = null, val secondLine: String? = null
     )
 
     private var state = WatchState()
     private var prompt: Prompt? = null
-    private var buttons: List<Button> = emptyList()
-    private var pressedId: String? = null
+    private val screen get() = CockpitLogic.screen(state, prompt != null)
     private val finishGuard = FinishGuard()
-    private var feedback: String? = null
+    private var feedback: StatusPill? = null
     private var shownFraction = 0f
     private var lastFrameMs = 0L
 
+    internal var page = CockpitPage.GAUGE
+        private set
+    /** 0 shows the gauge, 1 the controls; in between while a finger or the animation moves it. */
+    private var pageOffset = 0f
+    private var pageAnimator: ValueAnimator? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var pressed: CockpitAction? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var dragFrom: Float? = null
+
     private val clearFeedback = Runnable { showFeedback(null) }
-    private val startTimeout = Runnable {
-        if (state.link == Link.COMPANION && !state.riding) {
-            actions.haptic(Haptics.Pattern.ERROR)
-            showFeedback("Open app on phone", 4_000L)
-        }
-    }
     private val disarmFinish = Runnable {
         finishGuard.disarm()
-        rebuild()
+        invalidate()
     }
 
     private val bounds = RectF()
     private val path = Path()
+    private val edgeCircle = Path()
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -89,156 +95,192 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
         strokeCap = Paint.Cap.ROUND
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val regular = barlow(R.font.barlow_regular, Typeface.NORMAL)
+    private val medium = barlow(R.font.barlow_medium, Typeface.NORMAL)
+    private val semibold = barlow(R.font.barlow_semibold, Typeface.BOLD)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        typeface = semibold
         fontFeatureSettings = "tnum"
     }
 
     init {
-        setBackgroundColor(Color.BLACK)
-        rebuild()
+        setBackgroundColor(CarbonChrono.CANVAS)
+        describe()
     }
 
+    private fun barlow(font: Int, fallbackStyle: Int): Typeface =
+        runCatching { ResourcesCompat.getFont(context, font) }.getOrNull()
+            ?: Typeface.create(Typeface.SANS_SERIF, fallbackStyle)
+
     fun render(next: WatchState, nextPrompt: Prompt?) {
+        val before = screen
         if (state.telemetry.rideState != next.telemetry.rideState) {
-            removeCallbacks(startTimeout)
             showFeedback(null)
-            if (!next.riding) finishGuard.disarm()
+            disarm()
         }
         state = next
         prompt = nextPrompt
-        rebuild()
+        // Each ride, and each loss of the phone, opens on the gauge.
+        if (screen != before) {
+            disarm()
+            showPage(CockpitPage.GAUGE, animate = false)
+        }
+        describe()
+        invalidate()
     }
 
-    private fun showFeedback(message: String?, durationMs: Long = 1_800L) {
+    private fun describe() {
+        contentDescription = listOfNotNull(
+            prompt?.title ?: if (state.broadcasting || state.phoneLost) state.summary else "Ready to ride",
+            state.bpm?.let { "Heart rate $it" }
+        ).joinToString(". ")
+    }
+
+    private fun showFeedback(message: StatusPill?, durationMs: Long = 1_800L) {
         removeCallbacks(clearFeedback)
         feedback = message
         if (message != null) postDelayed(clearFeedback, durationMs)
         invalidate()
     }
 
+    private fun disarm() {
+        removeCallbacks(disarmFinish)
+        finishGuard.disarm()
+    }
+
     override fun onDetachedFromWindow() {
         removeCallbacks(clearFeedback)
-        removeCallbacks(startTimeout)
-        removeCallbacks(disarmFinish)
+        disarm()
+        pageAnimator?.cancel()
         super.onDetachedFromWindow()
     }
 
-    // Controls
+    // Pages
 
-    private fun rebuild() {
-        buttons = buildButtons()
-        contentDescription = listOfNotNull(
-            prompt?.title ?: state.summary, state.bpm?.let { "Heart rate $it" }
-        ).joinToString(". ")
+    private fun showPage(next: CockpitPage, animate: Boolean = true) {
+        if (next != page) disarm()
+        page = next
+        val target = if (next == CockpitPage.GAUGE) 0f else 1f
+        pageAnimator?.cancel()
+        pageAnimator = null
+        if (!animate || pageOffset == target) {
+            pageOffset = target
+        } else {
+            pageAnimator = ValueAnimator.ofFloat(pageOffset, target).apply {
+                duration = 180L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    pageOffset = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
         invalidate()
     }
 
-    private fun buildButtons(): List<Button> {
-        val fix = prompt
-        if (!state.broadcasting) {
-            return listOf(
-                if (fix != null) primary(fix.name, CockpitLayout.BUTTON_FULL, fix.button) { actions.resolve(fix) }
-                else primary("live", CockpitLayout.BUTTON_FULL, "START LIVE") { actions.startBroadcast() }
-            )
-        }
-        val off = Button("off", CockpitLayout.BUTTON_SMALL, "OFF", color = TEXT_SECONDARY) { actions.stopBroadcast() }
-        if (fix != null) {
-            return listOf(primary(fix.name, CockpitLayout.BUTTON_WIDE, fix.button) { actions.resolve(fix) }, off)
-        }
-        if (state.link != Link.COMPANION) {
-            return listOf(Button("off", CockpitLayout.BUTTON_FULL, "STOP") { actions.stopBroadcast() })
-        }
-        return when (state.telemetry.rideState) {
-            BleProtocol.STATE_RECORDING -> listOf(
-                Button("pause", CockpitLayout.BUTTON_LEFT, icon = Icon.PAUSE) {
-                    send(BleProtocol.ACTION_PAUSE_RESUME, Haptics.Pattern.TAP, null)
-                },
-                Button("star", CockpitLayout.BUTTON_MIDDLE, icon = Icon.STAR, color = AMBER, fill = AMBER_FILL, border = AMBER) {
-                    send(BleProtocol.ACTION_HIGHLIGHT, Haptics.Pattern.HIGHLIGHT, "Highlight sent")
-                },
-                finish(CockpitLayout.BUTTON_RIGHT)
-            )
-            BleProtocol.STATE_AUTO_PAUSED -> listOf(
-                Button("stay", CockpitLayout.BUTTON_WIDE, "STAY", color = AMBER, fill = AMBER_FILL, border = AMBER) {
-                    send(BleProtocol.ACTION_STAY_PAUSED, Haptics.Pattern.TAP, null)
-                },
-                finish(CockpitLayout.BUTTON_SMALL)
-            )
-            BleProtocol.STATE_MANUAL_PAUSED -> listOf(
-                primary("resume", CockpitLayout.BUTTON_WIDE, "RESUME", Icon.PLAY) {
-                    send(BleProtocol.ACTION_PAUSE_RESUME, Haptics.Pattern.TAP, null)
-                },
-                finish(CockpitLayout.BUTTON_SMALL)
-            )
-            else -> listOf(
-                primary("start", CockpitLayout.BUTTON_WIDE, "START") {
-                    if (send(BleProtocol.ACTION_START, Haptics.Pattern.TAP, "Starting…", START_TIMEOUT_MS)) {
-                        removeCallbacks(startTimeout)
-                        postDelayed(startTimeout, START_TIMEOUT_MS)
-                    }
-                },
-                off
-            )
-        }
-    }
+    /** Wear OS closes the screen on a swipe to the right unless the content can still scroll that way. */
+    override fun canScrollHorizontally(direction: Int): Boolean =
+        CockpitLogic.hasPages(screen) && if (direction < 0) pageOffset > 0f else pageOffset < 1f
 
-    private fun primary(id: String, box: Box, label: String, icon: Icon? = null, onTap: () -> Unit) =
-        Button(id, box, label, icon, color = ON_CYAN, fill = CYAN, border = CYAN, onTap = onTap)
+    // Controls
 
-    private fun finish(box: Box): Button {
-        val armed = finishGuard.isArmed(SystemClock.elapsedRealtime())
-        return if (armed) Button("finish", box, "END", color = TEXT, fill = RED, border = RED, onTap = ::tapFinish)
-        else Button("finish", box, icon = Icon.STOP, color = RED, fill = RED_FILL, border = RED, onTap = ::tapFinish)
-    }
+    internal fun visibleActions() = CockpitLogic.actions(screen, page, state)
 
-    private fun tapFinish() {
-        if (finishGuard.tap(SystemClock.elapsedRealtime())) {
-            removeCallbacks(disarmFinish)
-            send(BleProtocol.ACTION_STOP, Haptics.Pattern.TAP, "Saving…", 6_000L)
-        } else {
-            actions.haptic(Haptics.Pattern.ARMED)
-            showFeedback("Tap END to finish", FinishGuard.WINDOW_MS)
-            removeCallbacks(disarmFinish)
-            postDelayed(disarmFinish, FinishGuard.WINDOW_MS + 20L)
-        }
-        rebuild()
-    }
-
-    private fun send(code: Byte, haptic: Haptics.Pattern, message: String?, durationMs: Long = 1_800L): Boolean {
-        val sent = actions.ride(code)
-        actions.haptic(if (sent) haptic else Haptics.Pattern.ERROR)
-        showFeedback(if (sent) message else "Phone not reached", durationMs.takeIf { sent } ?: 1_800L)
-        return sent
-    }
-
-    /** Hit areas run to the bezel and to the middle of each gap, well past the drawn shapes. */
-    private fun buttonAt(px: Float, py: Float): Button? {
-        val size = min(width, height).toFloat()
+    private fun actionAt(px: Float, py: Float): CockpitAction? {
+        if (size <= 0f) return null
         val x = (px - width / 2f) / size
         val y = (py - height / 2f) / size
-        if (y < buttons.minOf { it.box.top } - 0.025f) return null
-        return buttons.minByOrNull { button ->
-            maxOf(button.box.left - x, x - button.box.right, 0f)
-        }?.takeIf { x > it.box.left - 0.08f && x < it.box.right + 0.08f }
+        return visibleActions().firstOrNull { CockpitLayout.slot(it).hit.contains(x, y) }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> pressedId = buttonAt(event.x, event.y)?.id
-            MotionEvent.ACTION_UP -> {
-                // Ids guard against a control changing meaning under the finger, e.g. on auto-pause.
-                val pressed = pressedId
-                pressedId = null
-                buttonAt(event.x, event.y)?.takeIf { it.id == pressed }?.onTap?.invoke()
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                dragFrom = null
+                pressed = actionAt(event.x, event.y)
             }
-            MotionEvent.ACTION_CANCEL -> pressedId = null
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                if (dragFrom == null && CockpitLogic.hasPages(screen) &&
+                    abs(dx) > touchSlop && abs(dx) > abs(event.y - downY)
+                ) {
+                    pageAnimator?.cancel()
+                    dragFrom = pageOffset
+                    pressed = null
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                dragFrom?.let { pageOffset = (it - dx / size).coerceIn(0f, 1f) }
+            }
+            MotionEvent.ACTION_UP -> {
+                val down = pressed
+                pressed = null
+                if (dragFrom != null) {
+                    dragFrom = null
+                    showPage(CockpitLogic.pageAfterSwipe(page, (event.x - downX) / size))
+                } else if (down != null && actionAt(event.x, event.y) == down) {
+                    // Matching the action guards against a control changing meaning under the finger.
+                    perform(down)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                pressed = null
+                if (dragFrom != null) {
+                    dragFrom = null
+                    showPage(page)
+                }
+            }
             else -> return true
         }
         invalidate()
         return true
+    }
+
+    private fun perform(action: CockpitAction) {
+        when (action) {
+            CockpitAction.RESOLVE -> prompt?.let(actions::resolve)
+            CockpitAction.START_RIDE -> actions.startRide()
+            CockpitAction.CANCEL_START -> actions.cancelStart()
+            CockpitAction.SHARE_HEART_RATE -> actions.shareHeartRate()
+            CockpitAction.STOP_SHARING -> actions.stopBroadcast()
+            CockpitAction.RECONNECT -> {
+                actions.reconnect()
+                showFeedback(StatusPill("RECONNECTING", CarbonChrono.ORANGE), 4_000L)
+            }
+            CockpitAction.FORGET_RIDE -> actions.forgetRide()
+            CockpitAction.HIGHLIGHT -> send(
+                BleProtocol.ACTION_HIGHLIGHT, Haptics.Pattern.HIGHLIGHT, StatusPill("HIGHLIGHT SENT", CarbonChrono.GOLD)
+            )
+            CockpitAction.PAUSE, CockpitAction.RESUME ->
+                send(BleProtocol.ACTION_PAUSE_RESUME, Haptics.Pattern.TAP, null)
+            CockpitAction.STAY_PAUSED -> send(BleProtocol.ACTION_STAY_PAUSED, Haptics.Pattern.TAP, null)
+            CockpitAction.FINISH -> tapFinish()
+            CockpitAction.OPEN_CONTROLS, CockpitAction.OPEN_GAUGE, CockpitAction.FLIP_PAGE -> {
+                actions.haptic(Haptics.Pattern.TAP)
+                showPage(if (page == CockpitPage.GAUGE) CockpitPage.CONTROLS else CockpitPage.GAUGE)
+            }
+        }
+    }
+
+    private fun tapFinish() {
+        removeCallbacks(disarmFinish)
+        if (finishGuard.tap(SystemClock.elapsedRealtime())) {
+            send(BleProtocol.ACTION_STOP, Haptics.Pattern.TAP, StatusPill("SAVING…", CarbonChrono.PAUSED), 6_000L)
+        } else {
+            actions.haptic(Haptics.Pattern.ARMED)
+            postDelayed(disarmFinish, FinishGuard.WINDOW_MS + 20L)
+        }
+    }
+
+    private fun send(code: Byte, haptic: Haptics.Pattern, message: StatusPill?, durationMs: Long = 1_800L) {
+        val sent = actions.ride(code)
+        actions.haptic(if (sent) haptic else Haptics.Pattern.ERROR)
+        if (sent) showFeedback(message, durationMs)
+        else showFeedback(StatusPill("PHONE NOT REACHED", CarbonChrono.ORANGE))
     }
 
     // Drawing. Coordinates are display diameters from the centre until scaled by [size].
@@ -248,6 +290,8 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         size = min(w, h).toFloat()
         glow.maskFilter = if (size > 0f) BlurMaskFilter(size * 0.035f, BlurMaskFilter.Blur.NORMAL) else null
+        edgeCircle.rewind()
+        edgeCircle.addCircle(0f, 0f, CockpitLayout.EDGE_RADIUS * size, Path.Direction.CW)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -255,52 +299,94 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
         canvas.save()
         canvas.translate(width / 2f, height / 2f)
         val now = SystemClock.elapsedRealtime()
-        val speed = state.telemetry.speedDisplay
-        val shifting = state.broadcasting && state.telemetry.shiftLight
+        when (val shown = screen) {
+            CockpitScreen.PROMPT -> prompt?.let { drawMessage(canvas, it.title, it.lines) }
+            CockpitScreen.ISSUE -> drawMessage(canvas, "Bluetooth trouble", issueLines())
+            CockpitScreen.STARTING -> drawStarting(canvas, now)
+            CockpitScreen.IDLE -> drawIdle(canvas)
+            CockpitScreen.RIDING, CockpitScreen.LOST -> drawPages(canvas, now, shown)
+        }
+        if (!CockpitLogic.hasPages(screen)) visibleActions().forEach { drawAction(canvas, it, now) }
+        canvas.restore()
+    }
+
+    private fun drawPages(canvas: Canvas, now: Long, shown: CockpitScreen) {
+        for (each in CockpitPage.entries) {
+            val shift = each.ordinal - pageOffset
+            if (abs(shift) >= 1f) continue
+            canvas.save()
+            canvas.translate(shift * size, 0f)
+            if (each == CockpitPage.GAUGE) drawGaugePage(canvas, now, shown)
+            CockpitLogic.actions(shown, each, state).forEach { drawAction(canvas, it, now) }
+            canvas.restore()
+        }
+        // Ride status and page dots belong to both pages, so they hold still.
+        val status = feedback ?: CockpitLogic.rideStatus(state)
+        pill(canvas, status)
+        for (each in CockpitPage.entries) {
+            fill.color = if (each == page) CarbonChrono.TEXT else CarbonChrono.TICK
+            canvas.drawCircle((each.ordinal - 0.5f) * 0.04f * size, CockpitLayout.DOTS_Y * size, size * 0.0095f, fill)
+        }
+    }
+
+    private fun drawGaugePage(canvas: Canvas, now: Long, shown: CockpitScreen) {
+        val shifting = shown == CockpitScreen.RIDING && state.telemetry.shiftLight
         // Under three flashes per second, to stay clear of photosensitive triggers.
         val flash = shifting && (now / 170L) % 2L == 0L
+        drawArc(canvas, now, shifting, flash)
 
-        drawGauge(canvas, now, shifting, flash)
-        when {
-            prompt != null -> prompt!!.let { drawMessage(canvas, it.title, it.lines) }
-            !state.broadcasting -> drawMessage(canvas, "Dicey Watch", listOf("Live heart rate and", "ride controls"), Icon.HEART)
-            state.issue != null -> drawMessage(canvas, "Bluetooth trouble", issueLines())
-            state.link == Link.COMPANION && speed != null -> drawSpeed(canvas, speed, flash)
-            else -> drawHeartRate(canvas)
+        val speed = CockpitLogic.speedText(state)
+        val known = speed != CockpitLogic.NO_VALUE
+        line(
+            canvas, speed, CockpitLayout.SPEED_BASELINE, CockpitLayout.SPEED_SIZE,
+            when {
+                flash -> CarbonChrono.CRIMSON
+                known -> CarbonChrono.TEXT
+                else -> CarbonChrono.PAUSED
+            }
+        )
+        val ride = state.lastKnownRide
+        if (shown == CockpitScreen.LOST && ride != null) {
+            val age = formatAge(System.currentTimeMillis() - ride.seenAtMs)
+            line(
+                canvas, "last ${rideLabel(ride.rideState)} ${formatRideDuration(ride.durationSec)} · $age",
+                0.045f, 0.054f, CarbonChrono.ORANGE, face = medium
+            )
+            postInvalidateDelayed(10_000L)
         }
-        drawStatus(canvas)
-        buttons.forEach { drawButton(canvas, it) }
-        canvas.restore()
+        textAt(
+            canvas, state.telemetry.speedUnit, CockpitLayout.UNIT_CENTER, CockpitLayout.SLOT_BASELINE, 0.060f,
+            CarbonChrono.TEXT_SECONDARY, face = medium
+        )
+        drawIcon(canvas, Icon.HEART, CockpitLayout.HEART_CENTER, CockpitLayout.SLOT_BASELINE - 0.026f, 0.066f, heartColor())
+        textAt(
+            canvas, CockpitLogic.heartText(state), CockpitLayout.BPM_LEFT, CockpitLayout.SLOT_BASELINE, 0.076f,
+            if (state.bpm != null) CarbonChrono.TEXT else CarbonChrono.PAUSED, align = Paint.Align.LEFT
+        )
         if (shifting) postInvalidateDelayed(40L)
     }
+
+    private fun heartColor() = if (state.bpm != null) CarbonChrono.HEART else CarbonChrono.PAUSED
 
     private fun issueLines(): List<String> {
         val what = if (state.issue == Issue.ADVERTISING) "Cannot broadcast" else "Service not ready"
         return listOf(if (state.issueCode != 0) "$what (${state.issueCode})" else what, "Trying again…")
     }
 
-    private fun drawGauge(canvas: Canvas, now: Long, shifting: Boolean, flash: Boolean) {
+    /** The arc is engine speed and nothing else. */
+    private fun drawArc(canvas: Canvas, now: Long, shifting: Boolean, flash: Boolean) {
         val r = CockpitLayout.ARC_RADIUS * size
         bounds.set(-r, -r, r, r)
         stroke.strokeWidth = CockpitLayout.ARC_STROKE * size
-        stroke.color = TRACK
+        stroke.color = CarbonChrono.BEZEL
         canvas.drawArc(bounds, CockpitLayout.ARC_START, CockpitLayout.ARC_SWEEP, false, stroke)
 
         val ride = state.telemetry
-        val rpmMode = state.link == Link.COMPANION && ride.speedDisplay != null || ride.rpm != null
         val redline = ride.redlineRpm.toFloat()
         val redZone = (ride.shiftRpm ?: ride.redlineRpm).toFloat()
-        val bpm = state.bpm
-        val target = when {
-            !state.broadcasting -> 0f
-            rpmMode -> (ride.rpm ?: 0) / redline
-            bpm != null -> (bpm - HR_MIN) / HR_SPAN
-            else -> 0f
-        }.coerceIn(0f, 1f)
-
-        if (rpmMode && redZone < redline) {
+        if (redZone < redline) {
             val from = (redZone / redline).coerceIn(0f, 1f)
-            stroke.color = RED_TRACK
+            stroke.color = CarbonChrono.CRIMSON_TRACK
             canvas.drawArc(
                 bounds, CockpitLayout.ARC_START + CockpitLayout.ARC_SWEEP * from,
                 CockpitLayout.ARC_SWEEP * (1f - from), false, stroke
@@ -308,175 +394,222 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
         }
 
         // Ease between the phone's updates. Only the arc is smoothed; numbers are always as received.
+        val target = ((ride.rpm ?: 0) / redline).coerceIn(0f, 1f)
         val elapsed = (now - lastFrameMs).coerceIn(0L, 100L)
         lastFrameMs = now
         shownFraction += (target - shownFraction) * (elapsed / 110f).coerceAtMost(1f)
         if (abs(target - shownFraction) < 0.002f) shownFraction = target else postInvalidateOnAnimation()
 
         if (shownFraction > 0.004f) {
-            val color = when {
-                shifting -> if (flash) RED else RED_DIM
-                !rpmMode -> HEART
-                ride.rideState == BleProtocol.STATE_AUTO_PAUSED -> AMBER
-                else -> CYAN
-            }
             val sweep = CockpitLayout.ARC_SWEEP * shownFraction
             if (flash) {
-                glow.color = RED
+                glow.color = CarbonChrono.CRIMSON
                 glow.strokeWidth = CockpitLayout.ARC_STROKE * size * 1.9f
                 canvas.drawArc(bounds, CockpitLayout.ARC_START, sweep, false, glow)
             }
-            stroke.color = color
+            stroke.color = when {
+                shifting -> if (flash) CarbonChrono.CRIMSON else CarbonChrono.CRIMSON_DIM
+                ride.rideState != BleProtocol.STATE_RECORDING -> CarbonChrono.PAUSED
+                else -> CarbonChrono.EMERALD
+            }
             canvas.drawArc(bounds, CockpitLayout.ARC_START, sweep, false, stroke)
         }
 
-        // One tick per 1,000 rpm, or per 20 bpm while the arc shows heart rate.
-        val step = if (rpmMode) 1000f / redline else 20f / HR_SPAN
-        stroke.strokeWidth = size * 0.005f
-        var tick = 0
-        while (tick * step <= 1.0001f) {
-            val share = tick * step
-            val angle = Math.toRadians((CockpitLayout.ARC_START + CockpitLayout.ARC_SWEEP * share).toDouble())
-            val inner = if (tick % 2 == 0) CockpitLayout.TICK_INNER_MAJOR else CockpitLayout.TICK_INNER
-            stroke.color = if (rpmMode && share * redline >= redZone) RED_DIM else TICK
+        // One tick per 1,000 rpm, leaving room for the page dots at the top.
+        stroke.strokeWidth = size * 0.006f
+        for (rpm in 0..ride.redlineRpm step 1000) {
+            val sweep = CockpitLayout.ARC_SWEEP * rpm / redline
+            if (abs(sweep - CockpitLayout.ARC_SWEEP / 2f) < 7f) continue
+            val angle = Math.toRadians((CockpitLayout.ARC_START + sweep).toDouble())
+            val inner = if (rpm % 2000 == 0) CockpitLayout.TICK_INNER_MAJOR else CockpitLayout.TICK_INNER
+            stroke.color = if (rpm >= redZone) CarbonChrono.CRIMSON_DIM else CarbonChrono.TICK
             val x = cos(angle).toFloat() * size
             val y = sin(angle).toFloat() * size
             canvas.drawLine(
                 x * inner, y * inner, x * CockpitLayout.TICK_OUTER, y * CockpitLayout.TICK_OUTER, stroke
             )
-            tick++
         }
     }
 
-    private fun drawStatus(canvas: Canvas) {
-        if (!state.broadcasting) return
-        val message = feedback
-        val ride = state.telemetry.rideState
-        val (label, color) = when {
-            message != null -> message to AMBER
-            prompt != null || state.issue != null -> "OFFLINE" to TEXT_MUTED
-            state.link == Link.NONE -> (if (state.discoverable) "LIVE" else "STARTING") to HEART
-            state.link == Link.HEART_RATE_ONLY -> "HR LINKED" to HEART
-            state.telemetryStale && state.riding -> "NO SIGNAL" to AMBER
-            ride == BleProtocol.STATE_AUTO_PAUSED -> "WAIT BIKE" to AMBER
-            ride == BleProtocol.STATE_MANUAL_PAUSED -> "PAUSED" to TEXT_SECONDARY
-            ride == BleProtocol.STATE_RECORDING -> "REC ${formatRideDuration(state.telemetry.durationSec)}" to GREEN
-            else -> "PHONE" to CYAN
+    private fun drawIdle(canvas: Canvas) {
+        readiness(canvas, CockpitLogic.readiness(state))
+        val ready = lastRideLine(state.lastRideSec)
+        if (!state.broadcasting) {
+            line(canvas, "Dicey Watch", -0.085f, 0.105f, CarbonChrono.TEXT)
+            line(canvas, ready, 0.010f, 0.060f, CarbonChrono.TEXT_SECONDARY, face = regular)
+            return
         }
-        val withBattery = message == null && ride == BleProtocol.STATE_IDLE
-        val shown = if (withBattery) "$label · ${state.batteryPct}%" else label
-        val box = CockpitLayout.STATUS
-        pill(canvas, box, if (message != null) AMBER_FILL else SURFACE_LOW, color)
-        line(canvas, shown, centerBaseline(box, 0.044f), 0.044f, color, box.right - box.left - 0.05f)
+        val value = CockpitLogic.heartText(state)
+        text.typeface = semibold
+        text.textSize = 0.150f * size
+        val width = text.measureText(value) / size
+        val left = -(0.100f + 0.025f + width) / 2f
+        drawIcon(canvas, Icon.HEART, left + 0.050f, -0.118f, 0.100f, heartColor())
+        textAt(
+            canvas, value, left + 0.125f, -0.065f, 0.150f,
+            if (state.bpm != null) CarbonChrono.TEXT else CarbonChrono.PAUSED, align = Paint.Align.LEFT
+        )
+        val note = when {
+            state.start == RideStart.Phase.FAILED -> "Open the app on your phone"
+            !state.heartSensorAvailable -> "No heart sensor"
+            else -> ready
+        }
+        line(canvas, note, 0.020f, 0.056f, CarbonChrono.TEXT_SECONDARY, face = regular)
     }
 
-    private fun drawSpeed(canvas: Canvas, speed: Float, flash: Boolean) {
-        val ride = state.telemetry
-        line(canvas, speed.roundToInt().toString(), CockpitLayout.HERO_BASELINE, HERO_SIZE, if (flash) RED else TEXT)
-        val rpm = ride.rpm?.let { String.format(Locale.US, "  ·  %,d rpm", it) }.orEmpty()
-        line(canvas, ride.speedUnit + rpm, CockpitLayout.CAPTION_BASELINE, 0.050f, if (ride.shiftLight) RED else CYAN)
-        val extra = when {
-            ride.rideState == BleProtocol.STATE_RECORDING && ride.accelG != null ->
-                String.format(Locale.US, "%+.2f G", ride.accelG)
-            ride.coolantDisplay != null -> "${ride.coolantDisplay.roundToInt()}${ride.tempUnit}"
-            else -> null
-        }
-        drawHeartLine(canvas, extra)
+    private fun readiness(canvas: Canvas, status: StatusPill) {
+        val baseline = -0.255f
+        text.typeface = medium
+        text.textSize = 0.060f * size
+        val textWidth = text.measureText(status.label) / size
+        fill.color = status.color
+        canvas.drawCircle(-(textWidth / 2f + 0.012f) * size, (baseline - 0.021f) * size, size * 0.014f, fill)
+        val color = if (status.color == CarbonChrono.ORANGE) status.color else CarbonChrono.TEXT
+        textAt(canvas, status.label, 0.022f, baseline, 0.060f, color, face = medium)
     }
 
-    /** Live heart rate beside one bike value, centred as a pair. */
-    private fun drawHeartLine(canvas: Canvas, extra: String?) {
-        val bpm = state.bpm
-        val textSize = 0.062f
+    private fun drawStarting(canvas: Canvas, now: Long) {
+        val r = CockpitLayout.ARC_RADIUS * size
+        bounds.set(-r, -r, r, r)
+        stroke.strokeWidth = CockpitLayout.ARC_STROKE * size * 0.7f
+        stroke.color = CarbonChrono.BEZEL
+        canvas.drawArc(bounds, 0f, 360f, false, stroke)
+        stroke.color = CarbonChrono.EMERALD
+        canvas.drawArc(bounds, (now % 1_400L) * 360f / 1_400f, 90f, false, stroke)
+        val answered = state.start == RideStart.Phase.REQUESTED
+        line(canvas, if (answered) "Starting…" else "Connecting…", -0.04f, 0.110f, CarbonChrono.TEXT)
+        line(
+            canvas, if (answered) "Phone answered" else "Waiting for your phone", 0.055f, 0.060f,
+            CarbonChrono.TEXT_SECONDARY, face = regular
+        )
+        postInvalidateOnAnimation()
+    }
+
+    private fun drawMessage(canvas: Canvas, title: String, lines: List<String>) {
+        line(canvas, title, -0.155f, 0.084f, CarbonChrono.TEXT)
+        lines.forEachIndexed { i, value ->
+            line(canvas, value, -0.065f + i * 0.068f, 0.058f, CarbonChrono.TEXT_SECONDARY, face = regular)
+        }
+    }
+
+    private fun look(action: CockpitAction, now: Long): Look? = when (action) {
+        CockpitAction.RESOLVE -> Look(prompt?.button.orEmpty(), CarbonChrono.EMERALD, CarbonChrono.ON_EMERALD)
+        CockpitAction.START_RIDE -> Look("START RIDE", CarbonChrono.EMERALD, CarbonChrono.ON_EMERALD, Icon.PLAY)
+        CockpitAction.CANCEL_START -> Look("Cancel", CarbonChrono.SURFACE, CarbonChrono.TEXT)
+        CockpitAction.SHARE_HEART_RATE -> Look("Heart rate only", Color.TRANSPARENT, CarbonChrono.TEXT_SECONDARY)
+        CockpitAction.STOP_SHARING -> Look("Stop sharing", Color.TRANSPARENT, CarbonChrono.TEXT_SECONDARY)
+        CockpitAction.HIGHLIGHT -> Look("HIGHLIGHT", CarbonChrono.GOLD, CarbonChrono.ON_GOLD, Icon.STAR)
+        CockpitAction.OPEN_CONTROLS -> Look(
+            formatRideDuration(state.telemetry.durationSec), CarbonChrono.SURFACE, CarbonChrono.TEXT_SECONDARY, Icon.PAUSE
+        )
+        CockpitAction.RECONNECT -> Look("RECONNECT", CarbonChrono.SURFACE, CarbonChrono.TEXT)
+        CockpitAction.PAUSE -> Look("Pause", CarbonChrono.SURFACE, CarbonChrono.TEXT, Icon.PAUSE)
+        CockpitAction.RESUME -> Look("Resume", CarbonChrono.EMERALD, CarbonChrono.ON_EMERALD, Icon.PLAY)
+        CockpitAction.STAY_PAUSED -> Look("Stay paused", CarbonChrono.SURFACE, CarbonChrono.TEXT, Icon.PAUSE)
+        CockpitAction.FINISH ->
+            if (finishGuard.isArmed(now)) Look("TAP AGAIN", CarbonChrono.CRIMSON_FILL, Color.WHITE, secondLine = "TO END")
+            else Look("Finish", CarbonChrono.SURFACE, CarbonChrono.TEXT, Icon.FLAG)
+        CockpitAction.FORGET_RIDE ->
+            Look("Forget this ride", CarbonChrono.SURFACE, CarbonChrono.TEXT, secondLine = "It stays on your phone")
+        CockpitAction.OPEN_GAUGE -> Look("Back to gauge", Color.TRANSPARENT, CarbonChrono.TEXT_SECONDARY)
+        CockpitAction.FLIP_PAGE -> null
+    }
+
+    private fun drawAction(canvas: Canvas, action: CockpitAction, now: Long) {
+        val look = look(action, now) ?: return
+        val slot = CockpitLayout.slot(action)
+        val box = slot.box
+        shape(slot)
+        if (look.fill != Color.TRANSPARENT) {
+            fill.color = look.fill
+            canvas.drawPath(path, fill)
+        }
+        if (action == pressed) {
+            fill.color = PRESSED
+            canvas.drawPath(path, fill)
+        }
+        when (action) {
+            CockpitAction.PAUSE, CockpitAction.RESUME, CockpitAction.STAY_PAUSED, CockpitAction.FINISH -> {
+                // Centred on what is left of the box inside the round display.
+                val cx = (box.left + box.right) / 2f * 0.90f
+                val second = look.secondLine
+                if (second != null) {
+                    textAt(canvas, look.label, cx, -0.008f, 0.064f, look.color, 0.38f)
+                    textAt(canvas, second, cx, 0.066f, 0.064f, look.color, 0.38f)
+                } else {
+                    look.icon?.let { drawIcon(canvas, it, cx, -0.050f, 0.130f, look.color) }
+                    textAt(canvas, look.label, cx, 0.100f, 0.070f, look.color, 0.38f)
+                }
+            }
+            CockpitAction.FORGET_RIDE -> {
+                textAt(canvas, look.label, 0f, -0.020f, 0.072f, look.color, 0.64f)
+                textAt(canvas, look.secondLine.orEmpty(), 0f, 0.050f, 0.050f, CarbonChrono.TEXT_SECONDARY, 0.64f, medium)
+            }
+            else -> {
+                val quiet = look.fill == Color.TRANSPARENT
+                val textSize = if (quiet) 0.056f else 0.074f
+                val cy = if (slot.edge) 0.318f else (box.top + box.bottom) / 2f
+                labelled(canvas, look, cy, textSize, if (slot.edge) 0.56f else box.right - box.left - 0.06f, quiet)
+            }
+        }
+    }
+
+    /** An icon and a label, centred together. */
+    private fun labelled(canvas: Canvas, look: Look, cy: Float, textSize: Float, room: Float, quiet: Boolean) {
+        val face = if (quiet) medium else semibold
+        text.typeface = face
         text.textSize = textSize * size
-        val heart = bpm?.toString() ?: "—"
-        val heartWidth = text.measureText(heart) / size
-        val extraWidth = extra?.let { text.measureText(it) / size + 0.055f } ?: 0f
-        val icon = 0.052f
-        var x = -(icon + 0.014f + heartWidth + extraWidth) / 2f
-        val y = CockpitLayout.DETAIL_BASELINE
-        val color = if (bpm != null) HEART else TEXT_MUTED
-        drawIcon(canvas, Icon.HEART, x + icon / 2f, y - textSize * 0.36f, icon, color)
-        x += icon + 0.014f
-        textAt(canvas, heart, x + heartWidth / 2f, y, textSize, color)
-        if (extra != null) {
-            val left = x + heartWidth + 0.055f
-            textAt(canvas, extra, left + (extraWidth - 0.055f) / 2f, y, textSize, TEXT_SECONDARY)
-        }
+        val baseline = cy - (text.ascent() + text.descent()) / 2f / size
+        val iconSize = if (look.icon != null) textSize else 0f
+        val space = if (look.icon != null) iconSize + 0.022f else 0f
+        val used = min(text.measureText(look.label) / size, room - space)
+        look.icon?.let { drawIcon(canvas, it, -(space + used) / 2f + iconSize / 2f, cy, iconSize, look.color) }
+        textAt(canvas, look.label, space / 2f, baseline, textSize, look.color, room - space, face)
     }
 
-    private fun drawHeartRate(canvas: Canvas) {
-        val bpm = state.bpm
-        val caption = when {
-            bpm != null -> "BPM"
-            !state.heartSensorAvailable -> "NO HEART SENSOR"
-            else -> "WAITING FOR PULSE"
-        }
-        val rr = state.latestRrMs
-        val detail = when {
-            state.link == Link.NONE -> if (state.discoverable) "Scan in phone Garage" else "Starting broadcast…"
-            state.telemetryStale -> "No data from phone"
-            state.link == Link.COMPANION && !state.telemetry.obdConnected -> "Bike not connected"
-            rr != null -> "RR $rr ms"
-            else -> null
-        }
-        line(canvas, bpm?.toString() ?: "—", CockpitLayout.HERO_BASELINE, HERO_SIZE, if (bpm != null) HEART else TEXT_MUTED)
-        line(canvas, caption, CockpitLayout.CAPTION_BASELINE, 0.050f, TEXT_SECONDARY)
-        if (detail != null) line(canvas, detail, CockpitLayout.DETAIL_BASELINE, 0.048f, TEXT_SECONDARY)
+    private fun shape(slot: Slot) {
+        val box = slot.box
+        bounds.set(box.left * size, box.top * size, box.right * size, box.bottom * size)
+        val radius = (if (slot.edge) 0.075f else min(box.radius, 0.100f)) * size
+        path.rewind()
+        path.addRoundRect(bounds, radius, radius, Path.Direction.CW)
+        if (slot.edge) path.op(edgeCircle, Path.Op.INTERSECT)
     }
 
-    private fun drawMessage(canvas: Canvas, title: String, lines: List<String>, icon: Icon? = null) {
-        if (icon != null) drawIcon(canvas, icon, 0f, -0.225f, 0.13f, HEART)
-        line(canvas, title, -0.055f, 0.078f, TEXT)
-        lines.forEachIndexed { i, value -> line(canvas, value, 0.035f + i * 0.068f, 0.052f, TEXT_SECONDARY) }
-    }
-
-    private fun drawButton(canvas: Canvas, button: Button) {
-        val box = button.box
-        pill(canvas, box, button.fill, button.border)
-        val cx = (box.left + box.right) / 2f
-        val cy = (box.top + box.bottom) / 2f
-        val label = button.label
-        val icon = button.icon
-        if (label == null) {
-            if (icon != null) drawIcon(canvas, icon, cx, cy, 0.078f, button.color)
-        } else {
-            val iconSpace = if (icon != null) 0.06f else 0f
-            val room = box.right - box.left - 0.05f - iconSpace
-            text.textSize = 0.054f * size
-            val used = min(text.measureText(label) / size, room)
-            if (icon != null) drawIcon(canvas, icon, cx - used / 2f - 0.008f, cy, 0.045f, button.color)
-            textAt(canvas, label, cx + iconSpace / 2f, centerBaseline(box, 0.054f), 0.054f, button.color, room)
-        }
-        if (button.id == pressedId) pill(canvas, box, PRESSED, Color.TRANSPARENT)
-    }
-
-    private fun pill(canvas: Canvas, box: Box, background: Int, border: Int) {
+    private fun pill(canvas: Canvas, status: StatusPill) {
+        val box = CockpitLayout.STATUS
         bounds.set(box.left * size, box.top * size, box.right * size, box.bottom * size)
         val radius = box.radius * size
-        fill.color = background
+        fill.color = CarbonChrono.BEZEL
         canvas.drawRoundRect(bounds, radius, radius, fill)
-        if (border == Color.TRANSPARENT) return
-        stroke.color = border
+        stroke.color = status.color
         stroke.strokeWidth = size * 0.005f
         canvas.drawRoundRect(bounds, radius, radius, stroke)
-    }
 
-    private fun centerBaseline(box: Box, textSize: Float): Float {
+        val textSize = 0.052f
+        val room = box.right - box.left - 0.11f
+        text.typeface = semibold
         text.textSize = textSize * size
-        return (box.top + box.bottom) / 2f - (text.ascent() + text.descent()) / 2f / size
+        val baseline = (box.top + box.bottom) / 2f - (text.ascent() + text.descent()) / 2f / size
+        val used = min(text.measureText(status.label) / size, room)
+        fill.color = status.color
+        canvas.drawCircle(-(used / 2f + 0.012f) * size, (box.top + box.bottom) / 2f * size, size * 0.012f, fill)
+        textAt(canvas, status.label, 0.016f, baseline, textSize, status.color, room)
     }
 
     /** A centred line that shrinks rather than touching the gauge or the bezel. */
     private fun line(
-        canvas: Canvas, value: String, baseline: Float, textSize: Float, color: Int,
-        maxWidth: Float = CockpitLayout.chord(baseline - textSize * 0.72f, baseline)
-    ) = textAt(canvas, value, 0f, baseline, textSize, color, maxWidth)
+        canvas: Canvas, value: String, baseline: Float, textSize: Float, color: Int, face: Typeface = semibold
+    ) = textAt(
+        canvas, value, 0f, baseline, textSize, color, CockpitLayout.chord(baseline - textSize * 0.72f, baseline), face
+    )
 
     private fun textAt(
         canvas: Canvas, value: String, x: Float, baseline: Float, textSize: Float, color: Int,
-        maxWidth: Float = Float.MAX_VALUE
+        maxWidth: Float = Float.MAX_VALUE, face: Typeface = semibold, align: Paint.Align = Paint.Align.CENTER
     ) {
+        text.typeface = face
+        text.textAlign = align
         text.color = color
         text.textSize = textSize * size
         val measured = text.measureText(value)
@@ -512,7 +645,12 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
                 path.lineTo(x + h * 0.85f, y)
                 path.lineTo(x - h * 0.6f, y + h * 0.85f)
             }
-            Icon.STOP -> path.addRect(x - h * 0.65f, y - h * 0.65f, x + h * 0.65f, y + h * 0.65f, Path.Direction.CW)
+            Icon.FLAG -> {
+                path.addRect(x - h * 0.7f, y - h * 0.9f, x - h * 0.45f, y + h * 0.95f, Path.Direction.CW)
+                path.moveTo(x - h * 0.45f, y - h * 0.9f)
+                path.lineTo(x + h * 0.85f, y - h * 0.38f)
+                path.lineTo(x - h * 0.45f, y + h * 0.15f)
+            }
         }
         path.close()
         fill.color = color
@@ -520,29 +658,6 @@ class ObsidianCockpitView(context: Context, private val actions: Actions) : View
     }
 
     private companion object {
-        const val HERO_SIZE = 0.27f
-        const val START_TIMEOUT_MS = 6_000L
-        const val HR_MIN = 40f
-        const val HR_SPAN = 160f
-
-        const val TEXT = 0xFFF4F6FA.toInt()
-        const val TEXT_SECONDARY = 0xFFA0AABF.toInt()
-        const val TEXT_MUTED = 0xFF6E7A91.toInt()
-        const val SURFACE_LOW = 0xFF11141C.toInt()
-        const val SURFACE = 0xFF1A1F2B.toInt()
-        const val BORDER = 0xFF2F3A4F.toInt()
-        const val TRACK = 0xFF1A2233.toInt()
-        const val TICK = 0xFF3A465C.toInt()
-        const val CYAN = 0xFF38BDF8.toInt()
-        const val ON_CYAN = 0xFF07131C.toInt()
-        const val GREEN = 0xFF22C55E.toInt()
-        const val AMBER = 0xFFFACC15.toInt()
-        const val AMBER_FILL = 0xFF221E10.toInt()
-        const val RED = 0xFFF43F5E.toInt()
-        const val RED_DIM = 0xFF8E2A3C.toInt()
-        const val RED_TRACK = 0xFF3A1822.toInt()
-        const val RED_FILL = 0xFF25141A.toInt()
-        const val HEART = 0xFFFB7185.toInt()
         const val PRESSED = 0x40FFFFFF
     }
 }

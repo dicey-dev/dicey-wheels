@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SegmentedControl, SegmentOption, tapHaptic } from '@/components/live/shared';
 import type { AppContextValue } from '@/state/AppContext';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, heading, numeral } from '@/theme/typography';
+import { body, fonts, heading, numeral } from '@/theme/typography';
 import type { AppSettings } from '@/types';
 
 /** Saves a settings patch and says so when it could not be stored. */
@@ -28,17 +28,32 @@ export const Rows: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     </View>
   ));
 
-export const Section: React.FC<{ title: string; children: React.ReactNode }> = ({
+export const Section: React.FC<{ title?: string; children: React.ReactNode }> = ({
   title,
   children,
 }) => (
   <View style={styles.section}>
-    <Text accessibilityRole="header" style={styles.title}>
-      {title}
-    </Text>
+    {title ? (
+      <Text accessibilityRole="header" style={styles.title}>
+        {title}
+      </Text>
+    ) : null}
     <View style={styles.card}>
       <Rows>{children}</Rows>
     </View>
+  </View>
+);
+
+/** A short how-to, shown only when it is asked for. */
+export const Steps: React.FC<{ steps: string[]; note?: string }> = ({ steps, note }) => (
+  <View style={styles.steps}>
+    {steps.map((step, index) => (
+      <View key={step} style={styles.stepLine}>
+        <Text style={styles.marker}>{index + 1}</Text>
+        <Text style={[body, styles.flex]}>{step}</Text>
+      </View>
+    ))}
+    {note ? <Text style={styles.note}>{note}</Text> : null}
   </View>
 );
 
@@ -193,7 +208,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   dim: { opacity: 0.4 },
   section: { gap: spacing.md },
-  title: heading,
+  title: { ...heading, fontSize: 15, color: colors.textSecondary, fontFamily: fonts.medium },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radii.lg,
@@ -209,7 +224,7 @@ const styles = StyleSheet.create({
     minHeight: 60,
     paddingVertical: spacing.md,
   },
-  label: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  label: { color: colors.text, fontSize: 15, fontFamily: fonts.medium },
   detail: { ...body, marginTop: 2 },
   choice: { gap: spacing.md, paddingVertical: spacing.lg },
   segments: { backgroundColor: colors.bg },
@@ -224,6 +239,10 @@ const styles = StyleSheet.create({
   },
   stepValue: { ...numeral, width: 78, fontSize: 15, textAlign: 'center', color: colors.text },
   stepValueSet: { color: colors.accentBright },
-  stepUnit: { color: colors.textMuted, fontSize: 11, fontWeight: '600' },
+  stepUnit: { color: colors.textMuted, fontSize: 11, fontFamily: fonts.medium },
   disclosed: { paddingBottom: spacing.lg },
+  steps: { gap: spacing.md },
+  stepLine: { flexDirection: 'row', gap: spacing.md },
+  marker: { ...numeral, color: colors.accent, lineHeight: 20, width: 12 },
+  note: { ...body, color: colors.textMuted, fontSize: 12.5, lineHeight: 18 },
 });

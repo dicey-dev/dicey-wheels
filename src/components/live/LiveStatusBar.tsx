@@ -1,115 +1,100 @@
-import React from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { memo } from 'react';
+import { Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { MotorcycleIcon } from '@/components/icons/DiceyIcons';
 import { GpsLockStatus, useAppState } from '@/state/AppContext';
-import { colors, radii, spacing } from '@/theme/colors';
+import { colors, spacing } from '@/theme/colors';
+import { fonts } from '@/theme/typography';
 import { BluetoothDeviceInfo, ObdConnectionState } from '@/types';
-import { formatNumber, IconName, isObdBusy, tapHaptic } from './shared';
+import { PulseDot } from './PulseDot';
+import { formatNumber, isObdBusy, tapHaptic } from './shared';
 
 /** Beyond this the route wanders off the road. */
 const WEAK_GPS_M = 25;
 
-interface PillState {
-  /** What fits on the pill. */
-  text: string;
+interface LinkState {
+  /** Emerald when it works, orange when it needs the rider, slate while it is simply off. */
   color: string;
   /** Full status for screen readers. */
   status: string;
-  busy?: boolean;
-  /** Filled dot when the link works, a ring when it does not. */
-  live?: boolean;
 }
 
 function describeBike(
   state: ObdConnectionState,
   device: BluetoothDeviceInfo | null,
   autoStatus: string | null
-): PillState {
+): LinkState {
   if (state === 'connected') {
     return device?.transport === 'simulator'
-      ? { text: 'DEMO', color: colors.purple, status: 'Demo, simulated telemetry', live: true }
-      : { text: 'Bike', color: colors.green, status: 'Bike connected', live: true };
+      ? { color: colors.textSecondary, status: 'Demo, simulated telemetry' }
+      : { color: colors.accent, status: 'Bike connected' };
   }
-  if (isObdBusy(state)) {
-    return { text: 'Bike', color: colors.cyan, status: 'Connecting to bike', busy: true };
-  }
+  if (isObdBusy(state)) return { color: colors.accentBright, status: 'Connecting to bike' };
   if (autoStatus !== null && /permission/i.test(autoStatus)) {
-    return { text: 'Allow BT', color: colors.red, status: 'Bluetooth permission needed' };
+    return { color: colors.warning, status: 'Bluetooth permission needed' };
   }
   if (autoStatus !== null && /for bluetooth/i.test(autoStatus)) {
-    return { text: 'BT off', color: colors.amber, status: 'Bluetooth is off' };
+    return { color: colors.warning, status: 'Bluetooth is off' };
   }
-  return {
-    text: 'No bike',
-    color: colors.textMuted,
-    status: autoStatus !== null ? 'Waiting for bike' : 'Bike not connected',
-  };
+  return { color: colors.textMuted, status: autoStatus !== null ? 'Waiting for bike' : 'Bike not connected' };
 }
 
-function describeGps(status: GpsLockStatus, accuracyM: number | null): PillState {
+function describeGps(status: GpsLockStatus, accuracyM: number | null): LinkState {
   switch (status) {
     case 'locked':
       return accuracyM !== null && accuracyM > WEAK_GPS_M
-        ? { text: 'Weak GPS', color: colors.amber, status: `GPS weak, ±${Math.round(accuracyM)} metres`, live: true }
-        : { text: 'GPS', color: colors.green, status: 'GPS locked', live: true };
+        ? { color: colors.warning, status: `GPS weak, ±${Math.round(accuracyM)} metres` }
+        : { color: colors.accent, status: 'GPS locked' };
     case 'simulated':
-      return { text: 'GPS', color: colors.purple, status: 'GPS simulated', live: true };
+      return { color: colors.textSecondary, status: 'GPS simulated' };
     case 'searching':
-      return { text: 'GPS…', color: colors.textMuted, status: 'GPS searching' };
+      return { color: colors.textMuted, status: 'GPS searching' };
     case 'denied':
-      return { text: 'No GPS', color: colors.red, status: 'Location permission denied' };
+      return { color: colors.warning, status: 'Location permission denied' };
     case 'idle':
-      return { text: 'GPS off', color: colors.textMuted, status: 'GPS off' };
+      return { color: colors.textMuted, status: 'GPS off' };
   }
 }
 
-const Pill: React.FC<
-  PillState & { icon?: IconName; hint?: string; onPress?: () => void }
-> = ({ icon, color, text, status, busy, live, hint, onPress }) => (
-  <Pressable
-    onPress={onPress}
-    disabled={!onPress}
-    hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-    accessibilityRole={onPress ? 'button' : 'text'}
-    accessibilityLabel={status}
-    accessibilityHint={hint}
-    style={({ pressed }) => [styles.pill, pressed && styles.pressed]}
-  >
-    {busy ? (
-      <ActivityIndicator size={10} color={color} />
-    ) : icon ? (
-      <Ionicons name={icon} size={14} color={color} />
-    ) : (
-      <View style={[styles.dot, { borderColor: color }, live && { backgroundColor: color }]} />
-    )}
-    {text ? (
-      <Text style={styles.pillText} numberOfLines={1} maxFontSizeMultiplier={1.15}>
-        {text}
-      </Text>
-    ) : null}
-  </Pressable>
-);
+const LinkIcon = memo(function LinkIcon({ icon, link, hint, onPress }: {
+  icon: 'bike' | 'watch' | 'gps';
+  link: LinkState;
+  hint?: string;
+  onPress?: () => void;
+}) {
+  return (
+    <Pressable onPress={onPress} disabled={!onPress} hitSlop={{ top: 10, bottom: 10 }}
+      accessibilityRole={onPress ? 'button' : 'text'} accessibilityLabel={link.status} accessibilityHint={hint}
+      style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
+      {icon === 'bike' ? <MotorcycleIcon size={19} color={colors.textSecondary} strokeWidth={1.5} />
+        : <Ionicons name={icon === 'watch' ? 'watch-outline' : 'location-outline'} size={17} color={colors.textSecondary} />}
+      <View style={[styles.dot, { backgroundColor: link.color }]} />
+    </Pressable>
+  );
+});
 
-/** One slim row of link status, each pill tappable. Children sit at the trailing edge. */
-export const LiveStatusBar: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+/**
+ * One quiet row: what the recorder is doing on the left, three link icons on the right. The icons
+ * open their settings only while no ride is running, so nothing up here can distract on the road.
+ */
+export const LiveStatusBar: React.FC<{
+  /** Replaces the bike name when this recording lacks something. */
+  note?: string | null;
+}> = ({ note = null }) => {
   const router = useRouter();
   const {
-    obdState,
-    obdDevice,
-    autoConnectActive,
-    autoConnectStatus,
-    gpsStatus,
-    gpsSample,
-    watchState,
-    heartRateBpm,
-    requestLocationPermission,
+    settings, recorderState, obdState, obdDevice, autoConnectActive, autoConnectStatus, gpsStatus, gpsSample,
+    watchState, heartRateBpm, requestLocationPermission,
   } = useAppState();
+  const idle = recorderState === 'idle';
   const bike = describeBike(obdState, obdDevice, autoConnectActive ? autoConnectStatus : null);
   const gps = describeGps(gpsStatus, gpsSample?.accuracyM ?? null);
-  const watch = watchState === 'connected';
+  const watch: LinkState = watchState === 'connected'
+    ? { color: colors.accent, status: `Watch connected, heart rate ${formatNumber(heartRateBpm)}` }
+    : { color: colors.textMuted, status: 'Watch not connected' };
 
-  /** `at` makes every tap a new request, so Garage scrolls even when it already shows a section. */
+  /** `at` makes every tap a new request, so Garage opens the section even when it is already shown. */
   const openGarage = (section: 'bike' | 'watch') =>
     router.navigate({ pathname: '/garage', params: { section, at: String(Date.now()) } });
 
@@ -125,45 +110,43 @@ export const LiveStatusBar: React.FC<{ children?: React.ReactNode }> = ({ childr
       ]
     );
   };
+  const gpsReady = gpsStatus === 'locked' || gpsStatus === 'simulated';
 
   return (
     <View style={styles.bar}>
-      <Pill {...bike} hint="Opens the bike connection in Garage" onPress={() => openGarage('bike')} />
-      <Pill
-        {...gps}
-        hint={gps.live ? undefined : 'Requests location access'}
-        onPress={gps.live ? undefined : () => void enableGps()}
-      />
-      <Pill
-        icon={watch ? 'heart' : 'heart-outline'}
-        color={watch ? colors.hr : colors.textMuted}
-        text={watch ? formatNumber(heartRateBpm) : ''}
-        status={
-          watch ? `Watch connected, heart rate ${formatNumber(heartRateBpm)}` : 'Watch not connected'
-        }
-        hint="Opens the watch setup in Garage"
-        onPress={() => openGarage('watch')}
-      />
-      <View style={styles.trailing}>{children}</View>
+      <View style={styles.state} accessible accessibilityLiveRegion="polite">
+        {recorderState === 'recording' ? <PulseDot color={colors.red} size={7} />
+          : recorderState === 'paused' ? <Ionicons name="pause" size={12} color={colors.paused} />
+            : null}
+        {!idle && (
+          <Text style={[styles.mode, recorderState === 'paused' && styles.pausedMode]} maxFontSizeMultiplier={1.15}>
+            {recorderState === 'recording' ? 'REC' : 'PAUSED'}
+          </Text>
+        )}
+        <Text style={styles.bike} numberOfLines={1} maxFontSizeMultiplier={1.15}>
+          {note ?? settings.bikeProfile.name}
+        </Text>
+      </View>
+      <LinkIcon icon="bike" link={bike} hint="Opens the bike connection in Garage"
+        onPress={idle ? () => openGarage('bike') : undefined} />
+      <LinkIcon icon="watch" link={watch} hint="Opens the watch setup in Garage"
+        onPress={idle ? () => openGarage('watch') : undefined} />
+      <LinkIcon icon="gps" link={gps} hint={gpsReady ? undefined : 'Requests location access'}
+        onPress={idle && !gpsReady ? () => void enableGps() : undefined} />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  bar: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 40 },
-  trailing: { marginLeft: 'auto', flexDirection: 'row', gap: spacing.sm },
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 36,
-    paddingHorizontal: 11,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+  bar: { flexDirection: 'row', alignItems: 'center', height: 40 },
+  state: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, paddingRight: spacing.md },
+  mode: { color: colors.text, fontFamily: fonts.semibold, fontSize: 13, letterSpacing: 0.9 },
+  pausedMode: { color: colors.textSecondary },
+  bike: { flexShrink: 1, color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 13 },
+  link: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  dot: {
+    position: 'absolute', right: 3, bottom: 5, width: 6, height: 6, borderRadius: 3,
+    borderWidth: 1, borderColor: colors.bg,
   },
-  pillText: { color: colors.text, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  dot: { width: 9, height: 9, borderRadius: 5, borderWidth: 2 },
-  pressed: { opacity: 0.7 },
+  pressed: { opacity: 0.6 },
 });

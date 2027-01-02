@@ -1,6 +1,7 @@
 package com.diceydev.obdbluetooth
 
 import android.Manifest.permission
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,12 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.Typeface
-import android.graphics.drawable.ClipDrawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -23,41 +20,23 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.roundToInt
 
 class TelemetryOverlayService : Service() {
   private val windows by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
-  private lateinit var params: WindowManager.LayoutParams
-  private lateinit var pill: LinearLayout
-  private lateinit var speed: TextView
-  private lateinit var unit: TextView
-  private lateinit var star: TextView
-  private lateinit var rpmLabel: TextView
-  private lateinit var heart: TextView
-  private lateinit var waiting: TextView
   private val position by lazy { getSharedPreferences("hud_position", MODE_PRIVATE) }
-  private lateinit var dot: TextView
-  private lateinit var timer: TextView
-  private lateinit var rpmBar: ProgressBar
-  private lateinit var coolant: TextView
-  private lateinit var accel: TextView
-  private val cyan = Color.parseColor("#38BDF8")
-  private val crimson = Color.parseColor("#F43F5E")
-  private val green = Color.parseColor("#22C55E")
-  private val yellow = Color.parseColor("#FACC15")
-  private val muted = Color.parseColor("#A0AABF")
-  private val border = Color.parseColor("#242B3A")
-  private val primary = Color.parseColor("#F4F6FA")
+  private lateinit var params: WindowManager.LayoutParams
+  private lateinit var capsule: HudCapsuleView
+  private lateinit var hideTarget: HideHudTargetView
+  private var targetAdded = false
+  private var settle: ValueAnimator? = null
+  private var toast: Toast? = null
+  /** True once this ride has had a bike link, so that losing it can be shown. */
+  private var hadBike = false
 
   // React Native timers can stop while another app is in front. Keep OBD polling
   // and the preview clock alive when the ride service isn't already driving them.
@@ -84,25 +63,39 @@ class TelemetryOverlayService : Service() {
       stopSelf()
       return
     }
-    val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-      else WindowManager.LayoutParams.TYPE_PHONE
-    params = WindowManager.LayoutParams(
-      WRAP_CONTENT, WRAP_CONTENT, type,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-      PixelFormat.TRANSLUCENT
-    ).apply {
+    capsule = HudCapsuleView(this, gestures)
+    params = overlayParams(dp(HudCapsuleView.WIDTH), dp(HudCapsuleView.HEIGHT)).apply {
       gravity = Gravity.TOP or Gravity.LEFT
-      x = position.getInt("x", dp(16))
-      y = position.getInt("y", dp(96))
+      x = position.getInt("x", dp(16f))
+      y = position.getInt("y", dp(96f))
+      keepInside(this, safeArea())
     }
-    pill = buildPill()
+    hideTarget = HideHudTargetView(this).apply { visibility = View.GONE }
     try {
-      windows.addView(pill, params)
+      // Later windows stack on top, so the target goes first to stay beneath the dragged capsule.
+      windows.addView(hideTarget, targetParams())
+      targetAdded = true
+      windows.addView(capsule, params)
       instance = this
       main.post(pulse)
     } catch (_: RuntimeException) {
       // Permission or display can go away between the settings check and addView.
       stopSelf()
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun overlayParams(width: Int, height: Int) = WindowManager.LayoutParams(
+    width, height,
+    if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    else WindowManager.LayoutParams.TYPE_PHONE,
+    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+    PixelFormat.TRANSLUCENT
+  ).apply {
+    if (Build.VERSION.SDK_INT >= 30) {
+      // Positions are measured from the screen corner. safeArea() keeps clear of bars and cutouts.
+      fitInsetsTypes = 0
+      layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     }
   }
 
@@ -123,9 +116,11 @@ class TelemetryOverlayService : Service() {
 
   override fun onDestroy() {
     main.removeCallbacks(pulse)
+    settle?.cancel()
+    if (targetAdded) runCatching { windows.removeView(hideTarget) }
     if (instance === this) {
       instance = null
-      runCatching { windows.removeView(pill) }
+      runCatching { windows.removeView(capsule) }
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
       stopForeground(STOP_FOREGROUND_REMOVE)
@@ -175,216 +170,166 @@ class TelemetryOverlayService : Service() {
       Notification.Builder(this)
     }
     return builder
-      .setColor(cyan)
+      .setColor(CarbonChrono.EMERALD)
       .setContentTitle("Dicey Wheels HUD Active")
       .setContentText("Floating telemetry overlay running")
       .setSmallIcon(iconRes)
       .setOngoing(true)
+      .setLocalOnly(true)
       .setOnlyAlertOnce(true)
       .setCategory(Notification.CATEGORY_SERVICE)
       .apply { if (pendingIntent != null) setContentIntent(pendingIntent) }
       .build()
   }
 
-  private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+  private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()
 
-  private fun label(value: String, sp: Int, color: Int = primary) = TextView(this).apply {
-    text = value
-    textSize = sp.toFloat()
-    setTextColor(color)
-    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-    gravity = Gravity.CENTER
-    isSingleLine = true
-    includeFontPadding = false
-  }
-
-  private fun row() = LinearLayout(this).apply {
-    orientation = LinearLayout.HORIZONTAL
-    gravity = Gravity.CENTER_VERTICAL
-  }
-
-  private fun buildPill(): LinearLayout {
-    speed = label("—", 29).apply { minWidth = dp(54) }
-    unit = label("km/h", 11, muted)
-    waiting = label("Ⅱ Waiting for bike", 13, yellow).apply { visibility = View.GONE }
-    dot = label("●", 12, muted)
-    timer = label("00:00", 12)
-    star = label("★", 28, muted).apply {
-      contentDescription = "Mark highlight"
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        onHighlightCallback?.invoke()
-      }
-      isEnabled = false
-    }
-    val close = label("×", 24, muted).apply {
-      contentDescription = "Close telemetry"
-      setOnClickListener { stopSelf() }
-    }
-    val body = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      gravity = Gravity.CENTER
-      addView(row().apply {
-        addView(speed)
-        addView(unit)
-        addView(waiting)
-      })
-      addView(row().apply {
-        addView(dot, dp(20), WRAP_CONTENT)
-        addView(timer)
-      })
-    }
-    val mainRow = row().apply {
-      addView(body, LinearLayout.LayoutParams(0, dp(64), 1f))
-      addView(star, dp(64), dp(64))
-      addView(close, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
-    }
-    rpmBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-      setBackgroundColor(border)
-      progressDrawable = ClipDrawable(
-        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(cyan, cyan, cyan, crimson)),
-        Gravity.LEFT, ClipDrawable.HORIZONTAL
-      )
-      contentDescription = "Engine speed"
-    }
-    rpmLabel = label("— RPM", 13, cyan)
-    coolant = label("—", 13)
-    accel = label("—", 13)
-    heart = label("", 13, Color.parseColor("#FB7185")).apply { visibility = View.GONE }
-    val open = label("Open App", 14, cyan).apply {
-      setOnClickListener {
-        packageManager.getLaunchIntentForPackage(packageName)?.let {
-          startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
-        }
-      }
-    }
-    val details = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      visibility = View.GONE
-      setBackgroundColor(Color.parseColor("#E6080A0F"))
-      addView(row().apply {
-        addView(rpmLabel, LinearLayout.LayoutParams(0, dp(36), 1f))
-        addView(heart, LinearLayout.LayoutParams(0, dp(36), 1f))
-      })
-      addView(row().apply {
-        addView(coolant, LinearLayout.LayoutParams(0, dp(32), 1f))
-        addView(accel, LinearLayout.LayoutParams(0, dp(32), 1f))
-      })
-      addView(open, MATCH_PARENT, dp(48))
-    }
-    return LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      setPadding(dp(10), dp(2), dp(10), dp(10))
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#F211141C"))
-        setStroke(dp(1), border)
-        cornerRadius = dp(18).toFloat()
-      }
-      addView(mainRow, dp(282), WRAP_CONTENT)
-      addView(rpmBar, MATCH_PARENT, dp(4))
-      addView(details, MATCH_PARENT, WRAP_CONTENT)
-      setOnClickListener {
-        details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-      }
-      setOnTouchListener(DragListener())
-      addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> moveTo(params.x, params.y) }
-    }
-  }
-
-  private inner class DragListener : View.OnTouchListener {
-    private val slop = ViewConfiguration.get(this@TelemetryOverlayService).scaledTouchSlop
-    private var downX = 0f
-    private var downY = 0f
+  private val gestures = object : HudCapsuleView.Listener {
     private var startX = 0
     private var startY = 0
-    private var dragged = false
 
-    override fun onTouch(view: View, event: MotionEvent): Boolean {
-      when (event.actionMasked) {
-        MotionEvent.ACTION_DOWN -> {
-          startX = params.x
-          startY = params.y
-          downX = event.rawX
-          downY = event.rawY
-          dragged = false
-        }
-        MotionEvent.ACTION_MOVE -> {
-          val dx = event.rawX - downX
-          val dy = event.rawY - downY
-          if (dx * dx + dy * dy > slop * slop) dragged = true
-          if (dragged) moveTo(startX + dx.roundToInt(), startY + dy.roundToInt())
-        }
-        MotionEvent.ACTION_UP -> if (!dragged) view.performClick() else {
-          position.edit().putInt("x", params.x).putInt("y", params.y).apply()
-        }
-        MotionEvent.ACTION_CANCEL -> dragged = false
+    override fun onSpeedTap() {
+      val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+      runCatching {
+        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
       }
-      return true
+    }
+
+    override fun onStarTap() {
+      capsule.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+      if (!capsule.state.canHighlight) {
+        showToast("Highlights work while a ride is recording")
+        return
+      }
+      capsule.flashStar()
+      showToast("Highlight marked")
+      onHighlightCallback?.invoke()
+    }
+
+    override fun onDragStart() {
+      settle?.cancel()
+      startX = params.x
+      startY = params.y
+      showHideTarget()
+    }
+
+    override fun onDrag(dx: Int, dy: Int, rawX: Float, rawY: Float) {
+      moveTo(startX + dx, startY + dy)
+      val over = isOverTarget(rawX, rawY)
+      if (over == hideTarget.armed) return
+      if (over) capsule.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+      hideTarget.armed = over
+      capsule.alpha = if (over) 0.45f else 1f // Keeps "Hide HUD" readable underneath.
+    }
+
+    override fun onDragEnd(rawX: Float, rawY: Float, cancelled: Boolean) {
+      val hide = !cancelled && isOverTarget(rawX, rawY)
+      dismissHideTarget()
+      if (hide) {
+        // The next time the HUD opens it returns to where the drag began, not to the bottom edge.
+        remember(startX, startY)
+        capsule.visibility = View.GONE
+        stopSelf() // Only the HUD. onDestroy reports onOverlayClosed and the ride keeps recording.
+      } else {
+        settleInside()
+      }
     }
   }
 
-  private fun moveTo(x: Int, y: Int) {
-    if (instance !== this) return
-    val bounds = if (Build.VERSION.SDK_INT >= 30) {
+  private fun showToast(message: String) {
+    toast?.cancel()
+    toast = Toast.makeText(this, message, Toast.LENGTH_SHORT).also { it.show() }
+  }
+
+  private fun targetParams(): WindowManager.LayoutParams {
+    val area = safeArea()
+    return overlayParams(dp(HideHudTargetView.WIDTH), dp(HideHudTargetView.HEIGHT)).apply {
+      flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+      gravity = Gravity.TOP or Gravity.LEFT
+      x = area.centerX() - width / 2
+      y = area.bottom - height - dp(28f)
+    }
+  }
+
+  private fun showHideTarget() {
+    // Measured afresh because the screen may have rotated since the last drag.
+    runCatching { windows.updateViewLayout(hideTarget, targetParams()) }
+    hideTarget.visibility = View.VISIBLE
+  }
+
+  private fun dismissHideTarget() {
+    hideTarget.visibility = View.GONE
+    hideTarget.armed = false
+    capsule.alpha = 1f
+  }
+
+  private fun isOverTarget(rawX: Float, rawY: Float): Boolean {
+    val spot = hideTarget.layoutParams as? WindowManager.LayoutParams ?: return false
+    val reach = dp(22f)
+    return rawX >= spot.x - reach && rawX <= spot.x + spot.width + reach &&
+      rawY >= spot.y - reach && rawY <= spot.y + spot.height + reach
+  }
+
+  private fun safeArea(): Rect {
+    if (Build.VERSION.SDK_INT >= 30) {
       val metrics = windows.currentWindowMetrics
       val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
       )
-      Rect(insets.left, insets.top, metrics.bounds.width() - insets.right, metrics.bounds.height() - insets.bottom)
-    } else {
-      val display = resources.displayMetrics
-      Rect(0, 0, display.widthPixels, display.heightPixels)
+      return Rect(
+        insets.left, insets.top, metrics.bounds.width() - insets.right, metrics.bounds.height() - insets.bottom
+      )
     }
-    val nextX = x.coerceIn(bounds.left, maxOf(bounds.left, bounds.right - pill.width))
-    val nextY = y.coerceIn(bounds.top, maxOf(bounds.top, bounds.bottom - pill.height))
-    if (nextX == params.x && nextY == params.y) return
-    params.x = nextX
-    params.y = nextY
-    runCatching { windows.updateViewLayout(pill, params) }.onFailure { stopSelf() }
+    val display = resources.displayMetrics
+    return Rect(0, 0, display.widthPixels, display.heightPixels)
   }
+
+  private fun keepInside(spot: WindowManager.LayoutParams, area: Rect) {
+    spot.x = spot.x.coerceIn(area.left, maxOf(area.left, area.right - spot.width))
+    spot.y = spot.y.coerceIn(area.top, maxOf(area.top, area.bottom - spot.height))
+  }
+
+  private fun moveTo(x: Int, y: Int) {
+    if (instance !== this) return
+    val oldX = params.x
+    val oldY = params.y
+    params.x = x
+    params.y = y
+    keepInside(params, safeArea())
+    if (params.x == oldX && params.y == oldY) return
+    runCatching { windows.updateViewLayout(capsule, params) }.onFailure { stopSelf() }
+  }
+
+  /** Eases the released capsule a small margin in from any edge it touches, then remembers the spot. */
+  private fun settleInside() {
+    val area = safeArea().apply { inset(dp(8f), dp(8f)) }
+    val fromX = params.x
+    val fromY = params.y
+    val toX = fromX.coerceIn(area.left, maxOf(area.left, area.right - params.width))
+    val toY = fromY.coerceIn(area.top, maxOf(area.top, area.bottom - params.height))
+    remember(toX, toY)
+    if (toX == fromX && toY == fromY) return
+    settle = ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = 160L
+      addUpdateListener {
+        val t = it.animatedFraction
+        moveTo(fromX + ((toX - fromX) * t).roundToInt(), fromY + ((toY - fromY) * t).roundToInt())
+      }
+      start()
+    }
+  }
+
+  private fun remember(x: Int, y: Int) = position.edit().putInt("x", x).putInt("y", y).apply()
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    if (instance === this) pill.post { moveTo(params.x, params.y) }
+    if (instance === this) capsule.post { moveTo(params.x, params.y) }
   }
 
   private fun render(data: Map<String, Any?>) {
-    speed.text = data["speedText"] as? String ?: "—"
-    unit.text = data["speedUnit"] as? String ?: "km/h"
-    val auto = data["autoPaused"] == true
-    val paused = auto || data["manualPaused"] == true
-    val recording = data["recording"] == true && !paused
-    waiting.visibility = if (auto) View.VISIBLE else View.GONE
-    speed.visibility = if (auto) View.GONE else View.VISIBLE
-    unit.visibility = speed.visibility
-    timer.text = data["durationText"] as? String ?: "00:00"
-    dot.text = if (paused) "Ⅱ" else "●"
-    dot.setTextColor(when {
-      paused -> yellow
-      recording -> crimson
-      data["connected"] == true -> green
-      else -> muted
-    })
-    star.isEnabled = recording
-    star.setTextColor(if (recording) cyan else border)
-    star.contentDescription = "Mark highlight, ${data["highlightCount"] ?: 0} saved"
-    val rpm = (data["rpm"] as? Number)?.toInt() ?: 0
-    val shift = (data["shiftLightRpm"] as? Number)?.toInt() ?: 8500
-    rpmBar.max = (data["redlineRpm"] as? Number)?.toInt() ?: 9500
-    rpmLabel.text = "${data["rpmText"] ?: "—"} RPM"
-    rpmLabel.setTextColor(if (rpm >= shift) crimson else cyan)
-    rpmBar.progress = rpm
-    coolant.text = data["coolantText"] as? String ?: "—"
-    val acceleration = data["accelText"] as? String ?: "—"
-    accel.text = acceleration
-    accel.setTextColor(when {
-      acceleration.startsWith("-") -> crimson
-      acceleration.startsWith("+") -> green
-      else -> primary
-    })
-    val hr = data["hrText"] as? String
-    heart.visibility = if (hr.isNullOrBlank()) View.GONE else View.VISIBLE
-    heart.text = "♥ $hr bpm"
+    if (data["connected"] == true) hadBike = true
+    else if (data["recording"] != true) hadBike = false
+    capsule.state = HudState.from(data, hadBike)
   }
 
   companion object {

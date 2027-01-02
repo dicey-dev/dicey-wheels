@@ -6,9 +6,10 @@ import { WatchWindow } from '@/telemetry/watchMetrics';
 import { SimulatedWatch } from '@/obd/simulator';
 import type { AppSettings, ObdSnapshot, WatchConnectionState, WatchDeviceInfo } from '@/types';
 
-const RETRY_MS = 30_000;
+/** Fast retry so Galaxy Watch 7 one-tap Tile start connects well inside its 15s window. */
+const RETRY_MS = 5_000;
 /** After a drop, give the watch a moment to advertise again before the first attempt. */
-const RETRY_AFTER_DROP_MS = 3_000;
+const RETRY_AFTER_DROP_MS = 2_500;
 
 const DEMO_WATCH: WatchDeviceInfo = {
   id: 'simulator-watch',
@@ -213,6 +214,9 @@ export function useWatch(
     };
     void retry();
     retryLink.current = () => void retry();
+    const timer = setInterval(() => {
+      if (Date.now() >= retryAt.current) void retry();
+    }, RETRY_MS);
     const radio = ObdBluetooth.addListener('onBluetoothStateChanged', ({ enabled }) => {
       if (enabled) void retry();
     });
@@ -221,6 +225,7 @@ export function useWatch(
     });
     return () => {
       cancelled = true;
+      clearInterval(timer);
       retryLink.current = null;
       radio.remove();
       foreground.remove();

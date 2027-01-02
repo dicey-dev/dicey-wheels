@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { getMetricLegend } from '@/components/map/heatmapUtils';
 import { colors, radii, spacing } from '@/theme/colors';
-import { label as labelText } from '@/theme/typography';
+import { fonts, label as labelText } from '@/theme/typography';
 import type { HeatmapMetric, UnitSystem } from '@/types';
 import { BottomSheet, SheetRow } from './BottomSheet';
 import { tapHaptic } from './shared';
@@ -15,6 +15,7 @@ export const METRIC_LABELS: Record<HeatmapMetric, string> = {
   accel: 'Accel / Brake',
   throttle: 'Throttle',
   coolant: 'Coolant',
+  elevation: 'Elevation',
   hr: '♥ Heart Rate',
   hrv: 'HRV (RR)',
 };
@@ -125,9 +126,9 @@ const styles = StyleSheet.create({
   },
   pressed: { opacity: 0.8 },
   chipTop: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  chipText: { color: colors.text, fontSize: 13, fontWeight: '700' },
+  chipText: { color: colors.text, fontSize: 13, fontFamily: fonts.semibold },
   ends: { flexDirection: 'row', justifyContent: 'space-between', width: LEGEND_WIDTH },
-  endText: { color: colors.textSecondary, fontSize: 10, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  endText: { color: colors.textSecondary, fontSize: 10, fontFamily: fonts.medium, fontVariant: ['tabular-nums'] },
   group: { ...labelText, paddingHorizontal: spacing.md, paddingBottom: spacing.xs },
   nextGroup: { paddingTop: spacing.md },
 });

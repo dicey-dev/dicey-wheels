@@ -9,7 +9,9 @@ import {
   UnitSystem,
 } from '@/types';
 import { colors, radii, spacing } from '@/theme/colors';
-import { buildMapPoints, getMetricLegend } from './heatmapUtils';
+import { fonts } from '@/theme/typography';
+import { buildMapPoints, getMetricLegend, rideMetricRange } from './heatmapUtils';
+import { CARTO_KEY } from './staticMap';
 import { convertSpeed, speedUnitLabel } from '@/config/bikeProfile';
 import { ExpandMapIcon, MapLayersIcon } from '@/components/icons/DiceyIcons';
 
@@ -38,6 +40,12 @@ export interface RideMapOverlayProps {
   showLegend?: boolean;
   showStylePicker?: boolean;
   topControlsOffset?: number;
+  /** Buttons on the map itself. Riding needs only the one that returns to the bike. */
+  controls?: 'full' | 'recenter' | 'none';
+  /** Keeps map buttons and attribution clear of whatever covers the bottom of the map. */
+  bottomInset?: number;
+  /** Keeps a fitted route clear of whatever covers the top of the map. */
+  topInset?: number;
   onExpandPress?: () => void;
   onSelectSampleIndex?: (index: number) => void;
 }
@@ -56,7 +64,7 @@ const MAP_HTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: #080A0F; touch-action: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #07080A; touch-action: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   canvas { display: block; width: 100%; height: 100%; }
   .controls {
     position: absolute; right: 12px; bottom: 26px;
@@ -65,13 +73,13 @@ const MAP_HTML = `<!DOCTYPE html>
   .hud-btn {
     width: 40px; height: 40px;
     display: flex; align-items: center; justify-content: center;
-    background: rgba(17, 20, 28, 0.9); color: #F4F6FA;
-    border: 1px solid #242B3A; border-radius: 12px;
+    background: rgba(14, 17, 21, 0.92); color: #FFFFFF;
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 12px;
     font-size: 17px; font-weight: 700; cursor: pointer;
     box-shadow: 0 4px 14px rgba(0,0,0,0.45);
   }
   .hud-btn.text-btn { font-size: 10px; letter-spacing: 0.5px; font-weight: 800; }
-  .hud-btn:active { background: #38BDF8; color: #07131C; border-color: #38BDF8; }
+  .hud-btn:active { background: #34D399; color: #06140E; border-color: #34D399; }
   .attr {
     position: absolute; left: 10px; bottom: 5px;
     font-size: 9px; color: rgba(160, 170, 191, 0.72);
@@ -84,9 +92,9 @@ const MAP_HTML = `<!DOCTYPE html>
 <div class="controls">
   <button id="zoomInBtn" class="hud-btn">+</button>
   <button id="zoomOutBtn" class="hud-btn">−</button>
-  <button id="fitBtn" class="hud-btn text-btn">FIT</button>
+  <button id="fitBtn" class="hud-btn" aria-label="Recenter"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg></button>
 </div>
-<div id="attr" class="attr">© OpenStreetMap contributors</div>
+<div id="attr" class="attr">© OpenStreetMap contributors © CARTO</div>
 <script>
 (function() {
   const canvas = document.getElementById('map');
@@ -99,6 +107,15 @@ const MAP_HTML = `<!DOCTYPE html>
   let dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   let width = window.innerWidth;
   let height = window.innerHeight;
+
+  const controlsEl = document.querySelector('.controls');
+  let queued = false;
+  /** Tiles, pans and the replay can all ask for a redraw in one frame; draw once. */
+  function render() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; draw(); });
+  }
 
   function resize() {
     width = window.innerWidth;
@@ -129,11 +146,16 @@ const MAP_HTML = `<!DOCTYPE html>
     activeMarker: null,
     followLatest: false,
     mapStyle: 'dark',
+    cartoKey: '',
+    /** No tile is requested before the app has said where the map is. */
+    ready: false,
     centerLat: 13.3702,
     centerLng: 77.6835,
     zoom: 13.5,
     hasFitted: false,
-    userPanned: false
+    userPanned: false,
+    topInset: 0,
+    bottomInset: 0
   };
 
   function tileUrl(style, z, x, y) {
@@ -143,11 +165,18 @@ const MAP_HTML = `<!DOCTYPE html>
     if (style === 'terrain') {
       return 'https://tile.opentopomap.org/' + z + '/' + x + '/' + y + '.png';
     }
+    if (style === 'dark') {
+      // Without a key CARTO answers 200 with an "API KEY REQUIRED" picture, so it is not even asked.
+      if (state.cartoKey) {
+        return 'https://' + 'abcd'[(x + y) % 4] + '.basemaps.cartocdn.com/dark_all/' + z + '/' + x + '/' + y +
+          '@2x.png?key=' + encodeURIComponent(state.cartoKey);
+      }
+    }
     return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
   }
 
   function fallbackTileUrl(style, z, x, y) {
-    if (style === 'satellite' || style === 'terrain') {
+    if (style !== 'streets') {
       return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
     }
     return null;
@@ -156,6 +185,7 @@ const MAP_HTML = `<!DOCTYPE html>
   function attributionFor(style) {
     if (style === 'satellite') return 'Sentinel-2 cloudless by EOX (CC BY 4.0)';
     if (style === 'terrain') return '© OpenStreetMap contributors · OpenTopoMap (CC-BY-SA)';
+    if (style === 'dark' && state.cartoKey) return '© OpenStreetMap contributors © CARTO';
     return '© OpenStreetMap contributors';
   }
 
@@ -173,12 +203,14 @@ const MAP_HTML = `<!DOCTYPE html>
       tileCache.delete(firstKey);
     }
     const img = new Image();
-    const entry = { img, loaded: false, triedFallback: false };
+    // OpenStreetMap's own tiles are light, so on the dark style they are inverted while drawing.
+    const entry = { img, loaded: false, triedFallback: false, invert: style === 'dark' && !state.cartoKey };
     tileCache.set(key, entry);
     img.onload = () => { entry.loaded = true; render(); };
     img.onerror = () => {
       if (!entry.triedFallback) {
         entry.triedFallback = true;
+        entry.invert = style === 'dark';
         const fallback = fallbackTileUrl(style, z, wrappedX, y);
         if (fallback) img.src = fallback;
       }
@@ -217,9 +249,9 @@ const MAP_HTML = `<!DOCTYPE html>
     }
     state.centerLat = (minLat + maxLat) / 2;
     state.centerLng = (minLng + maxLng) / 2;
-    const padX = Math.max(48, width * 0.16);
-    const padTop = Math.max(78, height * 0.22);
-    const padBottom = Math.max(48, height * 0.16);
+    const padX = Math.max(36, width * 0.1);
+    const padTop = state.topInset + Math.max(36, height * 0.1);
+    const padBottom = state.bottomInset + Math.max(36, height * 0.1);
     const spanW = Math.max(1, width - padX * 2);
     const spanH = Math.max(1, height - padTop - padBottom);
     let bestZ = 15;
@@ -241,21 +273,32 @@ const MAP_HTML = `<!DOCTYPE html>
 
   function drawBackground() {
     const isLight = state.mapStyle === 'streets' || state.mapStyle === 'terrain';
-    ctx.fillStyle = isLight ? '#E5E7EB' : '#080A0F';
+    ctx.fillStyle = isLight ? '#E5E7EB' : '#0A0C0F';
     ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = isLight ? 'rgba(148, 163, 184, 0.25)' : 'rgba(36, 43, 58, 0.45)';
+    // Contour lines stand in for the map until tiles arrive, and whenever there is no network.
+    ctx.strokeStyle = isLight ? 'rgba(148, 163, 184, 0.3)' : 'rgba(165, 172, 184, 0.07)';
     ctx.lineWidth = 1;
-    const step = 44;
-    for (let x = 0; x < width; x += step) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
-    }
-    for (let y = 0; y < height; y += step) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
+    const hills = [[0.22, 0.3, 1], [0.78, 0.62, 1.25], [0.5, 1.02, 0.9]];
+    const unit = Math.max(width, height) * 0.05;
+    for (const [hx, hy, k] of hills) {
+      for (let ring = 1; ring <= 7; ring++) {
+        ctx.beginPath();
+        for (let step = 0; step <= 48; step++) {
+          const a = (step / 48) * Math.PI * 2;
+          const r = ring * unit * k * (1 + 0.16 * Math.sin(a * 3 + hx * 9) + 0.09 * Math.cos(a * 5 + ring * 0.5));
+          const x = hx * width + Math.cos(a) * r * 1.25;
+          const y = hy * height + Math.sin(a) * r;
+          if (step === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
     }
   }
 
   function drawTiles() {
+    if (!state.ready) return;
     const maxZ = state.mapStyle === 'satellite' || state.mapStyle === 'terrain' ? 17 : 19;
+    const sharp = state.mapStyle === 'dark';
     const zInt = Math.max(2, Math.min(maxZ, Math.round(state.zoom)));
     const scale = Math.pow(2, state.zoom - zInt);
     const tilePx = TILE_SIZE * scale;
@@ -269,15 +312,14 @@ const MAP_HTML = `<!DOCTYPE html>
     const endY = Math.floor((top + height) / tilePx);
 
     ctx.save();
-    if (state.mapStyle === 'dark') {
-      ctx.filter = 'invert(96%) hue-rotate(180deg) brightness(82%) contrast(96%) saturate(65%)';
-    }
     for (let tx = startX; tx <= endX; tx++) {
       for (let ty = startY; ty <= endY; ty++) {
         const entry = getTile(state.mapStyle, zInt, tx, ty);
         if (entry && entry.loaded) {
           const sx = tx * tilePx - left;
           const sy = ty * tilePx - top;
+          ctx.filter = sharp && entry.invert
+            ? 'invert(96%) hue-rotate(180deg) brightness(70%) contrast(96%) saturate(40%)' : 'none';
           ctx.drawImage(entry.img, sx, sy, tilePx + 0.6, tilePx + 0.6);
         }
       }
@@ -302,49 +344,52 @@ const MAP_HTML = `<!DOCTYPE html>
     if (screenPts.length > 1) {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      // Dark outer casing broken cleanly across pause segment boundaries
-      ctx.strokeStyle = 'rgba(8, 10, 15, 0.88)';
-      ctx.lineWidth = 9.5;
+      // Glow, dark casing, then the heat line. All break cleanly where the ride paused.
+      const eachSegment = (paint) => {
+        for (let i = 1; i < screenPts.length; i++) {
+          if (screenPts[i].segment !== screenPts[i - 1].segment) continue;
+          ctx.beginPath();
+          ctx.moveTo(screenPts[i - 1].x, screenPts[i - 1].y);
+          ctx.lineTo(screenPts[i].x, screenPts[i].y);
+          paint(screenPts[i - 1], screenPts[i]);
+          ctx.stroke();
+        }
+      };
       ctx.beginPath();
       for (let i = 0; i < screenPts.length; i++) {
-        if (i === 0 || screenPts[i].segment !== screenPts[i - 1].segment) {
-          ctx.moveTo(screenPts[i].x, screenPts[i].y);
-        } else {
-          ctx.lineTo(screenPts[i].x, screenPts[i].y);
-        }
+        if (i === 0 || screenPts[i].segment !== screenPts[i - 1].segment) ctx.moveTo(screenPts[i].x, screenPts[i].y);
+        else ctx.lineTo(screenPts[i].x, screenPts[i].y);
       }
+      // The glow is one stroke, so it never beads where coloured steps meet.
+      ctx.globalAlpha = 0.17;
+      ctx.strokeStyle = screenPts[screenPts.length >> 1].color;
+      ctx.lineWidth = 15;
       ctx.stroke();
-
-      // Colored heatmap segments (breaking cleanly across pause segments)
-      ctx.lineWidth = 5;
-      for (let i = 1; i < screenPts.length; i++) {
-        if (screenPts[i].segment !== screenPts[i - 1].segment) continue;
-        ctx.strokeStyle = screenPts[i].color;
-        ctx.beginPath();
-        ctx.moveTo(screenPts[i - 1].x, screenPts[i - 1].y);
-        ctx.lineTo(screenPts[i].x, screenPts[i].y);
-        ctx.stroke();
-      }
-    }
-
-    // Highlight dots along route
-    for (const sp of screenPts) {
-      if (sp.highlight) {
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = '#FACC15';
-        ctx.fill();
-        ctx.lineWidth = 1.8;
-        ctx.strokeStyle = '#080A0F';
-        ctx.stroke();
-      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(6, 7, 9, 0.9)';
+      ctx.lineWidth = 9;
+      ctx.stroke();
+      ctx.lineWidth = 4.6;
+      eachSegment((a, b) => {
+        if (a.color === b.color) {
+          ctx.strokeStyle = b.color;
+          return;
+        }
+        const blend = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+        blend.addColorStop(0, a.color);
+        blend.addColorStop(1, b.color);
+        ctx.strokeStyle = blend;
+      });
     }
 
     const startPt = screenPts[0];
     const endPt = screenPts[screenPts.length - 1];
-    drawCircleBadge(startPt.x, startPt.y, '#22C55E', 'S');
-    if (screenPts.length > 1 && !state.followLatest) {
-      drawCircleBadge(endPt.x, endPt.y, '#38BDF8', 'F');
+    if (screenPts.length > 1) {
+      drawStart(startPt.x, startPt.y);
+      if (!state.followLatest) drawFinish(endPt.x, endPt.y);
+    }
+    for (const sp of screenPts) {
+      if (sp.highlight) drawStar(sp.x, sp.y);
     }
 
     for (const pin of state.pins) {
@@ -352,49 +397,93 @@ const MAP_HTML = `<!DOCTYPE html>
       drawPinTag(sp.x, sp.y, pin.color, pin.label);
     }
 
-    let marker = null;
     if (state.activeMarker) {
-      marker = worldToScreen(state.activeMarker.lat, state.activeMarker.lng);
+      const sp = worldToScreen(state.activeMarker.lat, state.activeMarker.lng);
+      drawPuck(sp.x, sp.y);
     } else if (state.activeIdx !== null) {
       let best = screenPts[0];
-      let bestDist = Infinity;
       for (const sp of screenPts) {
-        const d = Math.abs(sp.idx - state.activeIdx);
-        if (d < bestDist) { bestDist = d; best = sp; }
+        if (Math.abs(sp.idx - state.activeIdx) < Math.abs(best.idx - state.activeIdx)) best = sp;
       }
-      marker = best;
+      drawPuck(best.x, best.y);
     } else if (state.followLatest) {
-      marker = endPt;
-    }
-
-    if (marker) {
-      ctx.beginPath();
-      ctx.arc(marker.x, marker.y, 16, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(marker.x, marker.y, 8, 0, Math.PI * 2);
-      ctx.fillStyle = '#38BDF8';
-      ctx.fill();
-      ctx.lineWidth = 2.6;
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.stroke();
+      let from = null;
+      for (let i = screenPts.length - 2; i >= 0 && !from; i--) {
+        if (Math.hypot(endPt.x - screenPts[i].x, endPt.y - screenPts[i].y) > 6) from = screenPts[i];
+      }
+      drawRider(endPt.x, endPt.y, from ? Math.atan2(endPt.y - from.y, endPt.x - from.x) : null);
     }
   }
 
-  function drawCircleBadge(x, y, bg, text) {
+  function disc(x, y, r, fill) {
     ctx.beginPath();
-    ctx.arc(x, y, 9.5, 0, Math.PI * 2);
-    ctx.fillStyle = bg;
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
     ctx.fill();
-    ctx.lineWidth = 2.2;
-    ctx.strokeStyle = '#080A0F';
+  }
+
+  /** Scrubbing puck: a white dot with an emerald heart and a soft halo. */
+  function drawPuck(x, y) {
+    disc(x, y, 18, 'rgba(52, 211, 153, 0.16)');
+    disc(x, y, 12, 'rgba(52, 211, 153, 0.28)');
+    disc(x, y, 7.5, '#FFFFFF');
+    disc(x, y, 3.6, '#10B981');
+  }
+
+  /** The bike itself while riding: an arrow along the direction of travel, or a dot before it moves. */
+  function drawRider(x, y, heading) {
+    disc(x, y, 24, 'rgba(52, 211, 153, 0.15)');
+    disc(x, y, 13, '#FFFFFF');
+    if (heading === null) {
+      disc(x, y, 5, '#0A0C0F');
+      return;
+    }
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(heading + Math.PI / 2);
+    ctx.beginPath();
+    ctx.moveTo(0, -8); ctx.lineTo(5.8, 6); ctx.lineTo(0, 2.8); ctx.lineTo(-5.8, 6);
+    ctx.closePath();
+    ctx.fillStyle = '#0A0C0F';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawStart(x, y) {
+    disc(x, y, 6.5, '#0A0C0F');
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#34D399';
     ctx.stroke();
-    ctx.fillStyle = '#07131C';
-    ctx.font = '800 10px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y + 0.5);
+  }
+
+  function drawFinish(x, y) {
+    disc(x, y, 7.5, '#0A0C0F');
+    disc(x, y, 6, '#FFFFFF');
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = '#0A0C0F';
+    for (let i = -2; i < 2; i++) {
+      for (let j = -2; j < 2; j++) if ((i + j) % 2 === 0) ctx.fillRect(x + i * 3, y + j * 3, 3, 3);
+    }
+    ctx.restore();
+  }
+
+  function drawStar(x, y) {
+    disc(x, y, 9, '#0A0C0F');
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.6)';
+    ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const r = i % 2 === 0 ? 5.8 : 2.5;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#FBBF24';
+    ctx.fill();
   }
 
   function drawPinTag(x, y, color, label) {
@@ -419,14 +508,14 @@ const MAP_HTML = `<!DOCTYPE html>
     ctx.fillStyle = color;
     ctx.fill();
 
-    ctx.fillStyle = 'rgba(8, 10, 15, 0.92)';
+    ctx.fillStyle = 'rgba(7, 8, 10, 0.92)';
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
     roundRect(ctx, bx, by, boxW, boxH, 7);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#F4F6FA';
+    ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, x, by + boxH / 2 + 0.5);
@@ -447,7 +536,7 @@ const MAP_HTML = `<!DOCTYPE html>
     c.closePath();
   }
 
-  function render() {
+  function draw() {
     drawBackground();
     drawTiles();
     drawRoute();
@@ -572,16 +661,22 @@ const MAP_HTML = `<!DOCTYPE html>
 
   window.__UPDATE_MAP__ = function(payload) {
     const prevCount = state.points.length;
-    const prevActiveIdx = state.activeIdx;
+    state.ready = true;
+    state.cartoKey = payload.cartoKey || '';
     state.points = payload.points || [];
     state.pins = payload.pins || [];
-    state.activeIdx = payload.activeIdx !== undefined ? payload.activeIdx : null;
-    state.activeMarker = payload.activeMarker || null;
     state.followLatest = !!payload.followLatest;
     if (payload.mapStyle && payload.mapStyle !== state.mapStyle) {
       state.mapStyle = payload.mapStyle;
     }
     attrEl.textContent = attributionFor(state.mapStyle);
+    state.topInset = payload.topInset || 0;
+    state.bottomInset = payload.bottomInset || 0;
+    const controls = payload.controls || 'full';
+    controlsEl.style.display = controls === 'none' ? 'none' : 'flex';
+    controlsEl.style.bottom = (26 + state.bottomInset) + 'px';
+    attrEl.style.bottom = (5 + state.bottomInset) + 'px';
+    zoomInBtn.style.display = zoomOutBtn.style.display = controls === 'recenter' ? 'none' : 'flex';
 
     if (state.points.length > 0) {
       if (state.followLatest && !state.userPanned) {
@@ -595,19 +690,23 @@ const MAP_HTML = `<!DOCTYPE html>
       } else if (!state.hasFitted || (prevCount === 0 && state.points.length > 0)) {
         fitBounds(true);
         return;
-      } else if (
-        !state.followLatest &&
-        state.activeMarker &&
-        state.activeIdx !== null &&
-        state.activeIdx !== prevActiveIdx
-      ) {
-        const sp = worldToScreen(state.activeMarker.lat, state.activeMarker.lng);
-        const padX = Math.min(48, width * 0.14);
-        const padY = Math.min(48, height * 0.14);
-        if (sp.x < padX || sp.x > width - padX || sp.y < padY || sp.y > height - padY) {
-          state.centerLat = state.activeMarker.lat;
-          state.centerLng = state.activeMarker.lng;
-        }
+      }
+    }
+    render();
+  };
+
+  /** Moves the puck alone. The replay calls this many times a second, so it carries no route. */
+  window.__SET_ACTIVE__ = function(idx, marker) {
+    state.activeIdx = idx;
+    state.activeMarker = marker;
+    if (marker && !state.followLatest) {
+      const sp = worldToScreen(marker.lat, marker.lng);
+      const padX = Math.min(48, width * 0.14);
+      const padY = Math.min(48, height * 0.14);
+      if (sp.x < padX || sp.x > width - padX ||
+          sp.y < state.topInset + padY || sp.y > height - state.bottomInset - padY) {
+        state.centerLat = marker.lat;
+        state.centerLng = marker.lng;
       }
     }
     render();
@@ -636,6 +735,9 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
   showLegend = true,
   showStylePicker = true,
   topControlsOffset = 10,
+  controls = 'full',
+  bottomInset = 0,
+  topInset = 0,
   onExpandPress,
   onSelectSampleIndex,
 }) => {
@@ -651,7 +753,10 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
   const effectiveStyle = onChangeMapStyle ? mapStyle : localStyle;
 
   const points = useMemo(() => buildMapPoints(samples, metric), [samples, metric]);
-  const legend = useMemo(() => getMetricLegend(metric, units), [metric, units]);
+  const legend = useMemo(
+    () => getMetricLegend(metric, units, rideMetricRange(samples, metric)),
+    [metric, units, samples]
+  );
 
   const pins = useMemo<RideMapPin[]>(() => {
     const list: RideMapPin[] = [];
@@ -679,7 +784,7 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
         lat: maxAccelEvent.latitude,
         lng: maxAccelEvent.longitude,
         label: `▲ +${maxAccelEvent.value.toFixed(1)} m/s²`,
-        color: colors.green,
+        color: colors.accentBright,
       });
     }
     if (
@@ -728,22 +833,23 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
     return null;
   }, [samples, activeSampleIndex]);
 
-  const pushState = () => {
-    if (!readyRef.current || !webViewRef.current) return;
+  const pushRoute = () => {
+    if (!readyRef.current) return;
     const payload = JSON.stringify({
-      points,
-      pins,
-      activeIdx: activeSampleIndex,
-      activeMarker,
-      followLatest,
-      mapStyle: effectiveStyle,
+      points, pins, followLatest, mapStyle: effectiveStyle, controls, bottomInset, topInset, cartoKey: CARTO_KEY,
     });
-    webViewRef.current.injectJavaScript(`window.__UPDATE_MAP__(${payload}); true;`);
+    webViewRef.current?.injectJavaScript(`window.__UPDATE_MAP__(${payload}); true;`);
+  };
+  const pushActive = () => {
+    if (!readyRef.current) return;
+    webViewRef.current?.injectJavaScript(
+      `window.__SET_ACTIVE__(${JSON.stringify(activeSampleIndex)}, ${JSON.stringify(activeMarker)}); true;`
+    );
   };
 
-  useEffect(() => {
-    pushState();
-  }, [points, pins, activeSampleIndex, activeMarker, followLatest, effectiveStyle]);
+  useEffect(pushRoute, [points, pins, followLatest, effectiveStyle, controls, bottomInset, topInset]);
+  // Separate from the route, which can be hundreds of points: scrubbing only moves the puck.
+  useEffect(pushActive, [activeSampleIndex, activeMarker]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
     if (!onSelectSampleIndex) return;
@@ -782,7 +888,8 @@ export const RideMapOverlay: React.FC<RideMapOverlayProps> = ({
         bounces={false}
         onLoadEnd={() => {
           readyRef.current = true;
-          pushState();
+          pushRoute();
+          pushActive();
         }}
         onMessage={handleMessage}
       />
@@ -893,7 +1000,7 @@ const styles = StyleSheet.create({
   legendTitle: {
     color: colors.textSecondary,
     fontSize: 9,
-    fontWeight: '700',
+    fontFamily: fonts.semibold,
     letterSpacing: 0.8,
   },
   legendStops: {
@@ -914,7 +1021,7 @@ const styles = StyleSheet.create({
   legendText: {
     color: colors.text,
     fontSize: 10,
-    fontWeight: '600',
+    fontFamily: fonts.medium,
     fontVariant: ['tabular-nums'],
   },
   topRightActions: {
@@ -964,10 +1071,10 @@ const styles = StyleSheet.create({
   styleOptionText: {
     color: colors.textSecondary,
     fontSize: 12,
-    fontWeight: '600',
+    fontFamily: fonts.medium,
   },
   styleOptionTextActive: {
     color: colors.accent,
-    fontWeight: '700',
+    fontFamily: fonts.semibold,
   },
 });

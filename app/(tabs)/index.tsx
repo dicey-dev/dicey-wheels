@@ -1,81 +1,70 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import {
-  Alert,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Animated, LayoutChangeEvent, Linking, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
-import { MetricStrip } from '@/components/gauges/MetricStrip';
 import { TachometerGauge } from '@/components/gauges/TachometerGauge';
-import { GForceBar } from '@/components/gauges/TelemetryCard';
-import { FloatHudIcon } from '@/components/icons/DiceyIcons';
+import { TripTray } from '@/components/gauges/TripTray';
 import { BottomSheet } from '@/components/live/BottomSheet';
 import { LiveStatusBar } from '@/components/live/LiveStatusBar';
-import { ALL_METRICS, MetricPicker } from '@/components/live/MetricPicker';
-import { RideCockpitStrip } from '@/components/live/RideCockpitStrip';
-import { BikeNotice, PendingAction, RideDock } from '@/components/live/RideDock';
+import { MapCapsule } from '@/components/live/MapCapsule';
+import { rideNotice } from '@/components/live/rideAlerts';
+import { PendingAction, RideDock, RideView } from '@/components/live/RideDock';
+import { RideNoticeBar } from '@/components/live/RideNoticeBar';
 import {
   ActionButton,
-  BATTERY_WARNING_V,
-  COOLANT_WARNING_C,
   errorText,
   formatNumber,
-  isObdBusy,
-  liveAccelMs2,
   liveRpm,
   liveSpeedKmh,
   resultHaptic,
-  SegmentedControl,
-  SegmentOption,
   shiftLightRpm,
   tapHaptic,
 } from '@/components/live/shared';
 import { useFloatingHud } from '@/components/live/useFloatingHud';
-import { FullScreenMapModal } from '@/components/map/FullScreenMapModal';
 import { RideMapOverlay } from '@/components/map/RideMapOverlay';
-import {
-  convertDistance,
-  convertSpeed,
-  convertTemp,
-  distanceUnitLabel,
-  formatDuration,
-  speedUnitLabel,
-  tempUnitLabel,
-} from '@/config/bikeProfile';
+import { convertTemp, tempUnitLabel } from '@/config/bikeProfile';
 import { useAppState } from '@/state/AppContext';
-import { colors, radii, spacing } from '@/theme/colors';
-import { HeatmapMetric, MapStyleId } from '@/types';
+import { estimateGear } from '@/telemetry/gearEstimator';
+import { colors, RIDE_MARGIN, spacing } from '@/theme/colors';
+import type { TelemetrySample } from '@/types';
 
-type RecordView = 'map' | 'cockpit';
-
-const VIEWS: ReadonlyArray<SegmentOption<RecordView>> = [
-  { value: 'map', label: 'Map' },
-  { value: 'cockpit', label: 'Cockpit' },
-];
+/** Past this the dial stops growing, so a tablet still shows an instrument and not a wall clock. */
+const MAX_DIAL = 460;
 
 // App state changes several times a second (every ECU reply); these only redraw on new values.
-const Tachometer = React.memo(TachometerGauge);
-const GForce = React.memo(GForceBar);
+const Dial = React.memo(TachometerGauge);
 const LiveMap = React.memo(RideMapOverlay);
 
-export default function RecordRideScreen() {
+/** Darkens the map under the status row and under the dock, so both stay readable over any tile. */
+const Vignette = React.memo(function Vignette() {
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg width="100%" height="100%">
+        <Defs>
+          <LinearGradient id="vignette" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor={colors.bg} stopOpacity="0.92" />
+            <Stop offset="0.22" stopColor={colors.bg} stopOpacity="0" />
+            <Stop offset="0.74" stopColor={colors.bg} stopOpacity="0" />
+            <Stop offset="1" stopColor={colors.bg} stopOpacity="0.92" />
+          </LinearGradient>
+        </Defs>
+        <Rect width="100%" height="100%" fill="url(#vignette)" />
+      </Svg>
+    </View>
+  );
+});
+
+export default function RideScreen() {
   const router = useRouter();
-  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const {
     ready,
     settings,
-    updateSettings,
     obdState,
     obdDevice,
     obdSnapshot,
-    autoConnectActive,
     overlaySupported,
     gpsSample,
     liveSample,
@@ -94,20 +83,28 @@ export default function RecordRideScreen() {
     rideHighlightsCount,
     watchState,
     heartRateBpm,
-    hrvRrMs,
-    hasRrData,
   } = useAppState();
   const units = settings.unitSystem;
+  const bikeProfile = settings.bikeProfile;
   const hud = useFloatingHud();
 
-  const [view, setView] = useState<RecordView>('map');
-  const [metric, setMetric] = useState<HeatmapMetric>('speed');
-  const [fullMapOpen, setFullMapOpen] = useState(false);
-  const [sheet, setSheet] = useState<'finish' | 'noBike' | null>(null);
+  const [view, setView] = useState<RideView>('dial');
+  const [askNoBike, setAskNoBike] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
+  const [dialArea, setDialArea] = useState({ width: 0, height: 0 });
   const pendingRef = useRef(false);
-  const closeSheet = useCallback(() => setSheet(null), []);
+
+  // The map boots on first use and then stays alive behind the dial, so switching is instant.
+  const [mapOpened, setMapOpened] = useState(false);
+  const mapOpacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const animation = Animated.timing(mapOpacity, {
+      toValue: view === 'map' ? 1 : 0, duration: 220, useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [view, mapOpacity]);
 
   const openBikeSetup = useCallback(
     () => router.navigate({ pathname: '/garage', params: { section: 'bike', at: String(Date.now()) } }),
@@ -137,18 +134,11 @@ export default function RecordRideScreen() {
         // With a bike connected GPS is optional. Without one it is all there is to record.
         if (!bikeConnected && !(await requestLocationPermission())) {
           resultHaptic(false);
-          Alert.alert(
-            'Nothing to record yet',
-            'Allow location or connect the bike so the ride has data.',
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Location settings',
-                onPress: () => void Linking.openSettings().catch(() => {}),
-              },
-              { text: 'Connect bike', onPress: openBikeSetup },
-            ]
-          );
+          Alert.alert('Nothing to record yet', 'Allow location or connect the bike so the ride has data.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Location settings', onPress: () => void Linking.openSettings().catch(() => {}) },
+            { text: 'Connect bike', onPress: openBikeSetup },
+          ]);
           return;
         }
         setSaveFailed(false);
@@ -164,32 +154,27 @@ export default function RecordRideScreen() {
     if (bikeConnected) void start();
     else {
       tapHaptic();
-      setSheet('noBike');
+      setAskNoBike(true);
     }
   };
 
-  const finishRide = () =>
-    runAction('stop', async () => {
+  const handleFinish = () => {
+    tapHaptic(Haptics.ImpactFeedbackStyle.Medium);
+    void runAction('stop', async () => {
       try {
         const saved = await stopRide();
         setSaveFailed(false);
+        setView('dial');
         resultHaptic(true);
-        if (hud.visible) hud.toggle();
         if (saved) router.push(`/ride/${saved.id}`);
       } catch (error) {
         // The recorder pauses itself and keeps the samples when a save fails; match that here.
-        console.warn('[Record] Ride save failed', error);
+        console.warn('[Ride] Save failed', error);
         pauseRide();
         setSaveFailed(true);
         resultHaptic(false);
       }
     });
-
-  const handleFinish = () => {
-    tapHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    // A paused ride has already stopped deliberately; only a running one needs a second look.
-    if (recorderState === 'recording') setSheet('finish');
-    else void finishRide();
   };
 
   const handleDiscard = () => {
@@ -202,6 +187,7 @@ export default function RecordRideScreen() {
           void runAction('discard', async () => {
             try {
               await discardActiveRide();
+              setSaveFailed(false);
             } catch (error) {
               Alert.alert('Ride not discarded', errorText(error));
             }
@@ -210,258 +196,117 @@ export default function RecordRideScreen() {
     ]);
   };
 
-  const handlePause = () => {
-    tapHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    pauseRide();
+  const withHaptic = (style: Haptics.ImpactFeedbackStyle, action: () => void) => () => {
+    tapHaptic(style);
+    action();
+  };
+  const toggleView = () => {
+    tapHaptic();
+    setMapOpened(true);
+    setView((current) => (current === 'dial' ? 'map' : 'dial'));
   };
 
-  const handleStayPaused = () => {
-    tapHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    stayPaused();
-  };
-
-  const handleResume = () => {
-    tapHaptic(Haptics.ImpactFeedbackStyle.Heavy);
-    resumeRide();
-  };
-
-  const handleHighlight = () => {
-    tapHaptic(Haptics.ImpactFeedbackStyle.Heavy);
-    markRideHighlight();
-  };
-
-  const handleMapStyle = useCallback(
-    (mapStyle: MapStyleId) => void updateSettings({ mapStyle }).catch(() => {}),
-    [updateSettings]
-  );
-  const expandMap = useCallback(() => setFullMapOpen(true), []);
-
-  const idle = recorderState === 'idle';
   const recording = recorderState === 'recording';
+  const paused = recorderState === 'paused';
   const mapSamples = useMemo(() => {
     if (activeRideSamples.length > 0) return activeRideSamples;
     return liveSample ? [liveSample] : [];
   }, [activeRideSamples, liveSample]);
+  // A hidden map keeps its last picture instead of redrawing once a second behind the dial.
+  const shownSamples = useRef<TelemetrySample[]>(mapSamples);
+  if (view === 'map') shownSamples.current = mapSamples;
 
   const speedKmh = liveSpeedKmh(obdSnapshot);
   const rpm = liveRpm(obdSnapshot);
-  const accelMs2 = liveAccelMs2(obdSnapshot, liveSample);
-  // Recorded stats update once a second; the headline speed must never read above the top speed.
-  // Movement while paused is not part of the ride, so it does not count.
-  const recordedTop = stats.hasObdData ? stats.topSpeedKmh : null;
-  const topSpeedKmh =
-    recording && speedKmh !== null ? Math.max(recordedTop ?? 0, speedKmh) : recordedTop;
+  const gear = recording ? estimateGear(speedKmh, rpm, bikeProfile) : null;
+  const shiftRpm = shiftLightRpm(settings);
 
-  const watchConnected = watchState === 'connected';
-  const rideHasHr = stats.avgHeartRateBpm != null;
-  const rideHasRr = hasRrData || stats.hasRrData === true;
-  const unavailable = useMemo<Partial<Record<HeatmapMetric, string>>>(
-    () => ({
-      ...(watchConnected || rideHasHr ? {} : { hr: 'Connect your watch in Garage' }),
-      ...(rideHasRr
-        ? {}
-        : { hrv: watchConnected ? 'Your watch app sends BPM only' : 'Needs a watch app that sends RR intervals' }),
-    }),
-    [watchConnected, rideHasHr, rideHasRr]
-  );
-  const availableMetrics = useMemo(
-    () => ALL_METRICS.filter((option) => unavailable[option] === undefined),
-    [unavailable]
-  );
+  const { coolantTempC, batteryVoltage } = obdSnapshot;
+  const notice = rideNotice({
+    recorderState,
+    pauseReason,
+    saveFailed: saveFailed && paused,
+    bikeConnected,
+    bikeSeenThisRide: stats.hasObdData,
+    coolantTempC,
+    coolantText: coolantTempC === null
+      ? '' : `${formatNumber(convertTemp(coolantTempC, units))} ${tempUnitLabel(units)}`,
+    batteryVoltage,
+  });
+  const noticeAction = pending !== null || !notice ? null
+    : notice.kind === 'autoPaused' ? { label: 'Stay paused', onPress: withHaptic(Haptics.ImpactFeedbackStyle.Medium, stayPaused) }
+      : notice.kind === 'paused' ? { label: 'Discard ride', onPress: handleDiscard } : null;
 
-  const bikeNotice: BikeNotice = demo
-    ? { kind: 'demo', text: 'Demo telemetry from the Virtual Bike' }
-    : bikeConnected
-      ? { kind: 'ready', text: 'Bike connected' }
-      : isObdBusy(obdState)
-        ? { kind: 'busy', text: 'Connecting to bike…' }
-        : {
-            kind: 'missing',
-            text: autoConnectActive
-              ? 'Waiting for bike. Speed and RPM need it.'
-              : 'Speed and RPM need the bike connected',
-          };
-  const recordingNote = demo
-    ? 'Demo'
-    : !bikeConnected
-      ? 'Route only, no bike data'
-      : gpsSample === null
-        ? 'Without route'
-        : null;
+  /** What this recording lacks, or that it is not a real ride. */
+  const note = demo ? 'Demo telemetry'
+    : recording && !bikeConnected ? 'Route only'
+      : recording && gpsSample === null ? 'Without route' : null;
 
-  const { coolantTempC, batteryVoltage, throttlePct } = obdSnapshot;
-  const hot = coolantTempC !== null && coolantTempC >= COOLANT_WARNING_C;
-  const lowBattery = batteryVoltage !== null && batteryVoltage < BATTERY_WARNING_V;
-
-  const viewSwitch = (
-    <SegmentedControl options={VIEWS} value={view} onChange={setView} style={styles.viewSwitch} />
-  );
+  const dialSize = Math.floor(Math.min(dialArea.width, dialArea.height, MAX_DIAL));
+  const measureDial = (event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    setDialArea((current) => (current.width === width && current.height === height ? current : { width, height }));
+  };
+  const idle = recorderState === 'idle';
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
-      <View style={styles.topBar}>
-        <LiveStatusBar>
-          {overlaySupported && (
-            <Pressable
-              onPress={hud.toggle}
-              hitSlop={6}
-              accessibilityRole="switch"
-              accessibilityLabel="Float HUD over other apps"
-              accessibilityState={{ checked: hud.visible }}
-              style={({ pressed }) => [
-                styles.hudButton,
-                hud.visible && styles.hudButtonOn,
-                pressed && styles.pressed,
-              ]}
-            >
-              <FloatHudIcon size={16} color={hud.visible ? colors.primaryText : colors.accent} />
-              <Text
-                style={[styles.hudText, hud.visible && styles.hudTextOn]}
-                maxFontSizeMultiplier={1.15}
-              >
-                HUD
-              </Text>
-            </Pressable>
-          )}
-        </LiveStatusBar>
-      </View>
-
-      {view === 'map' ? (
-        <>
-          <View style={styles.map}>
-            <LiveMap
-              samples={mapSamples}
-              metric={metric}
-              units={units}
-              mapStyle={settings.mapStyle}
-              onChangeMapStyle={handleMapStyle}
-              onExpandPress={expandMap}
-              followLatest
-              height="100%"
-              borderless
-              showLegend={false}
-            />
-            <View style={styles.mapSwitch}>{viewSwitch}</View>
-            <View style={styles.metricPicker}>
-              <MetricPicker metric={metric} units={units} onChange={setMetric} unavailable={unavailable} />
-            </View>
-          </View>
-          <RideCockpitStrip
-            speedKmh={speedKmh}
-            rpm={rpm}
-            accelMs2={accelMs2}
-            durationMs={stats.durationMs}
-            distanceKm={stats.distanceKm}
-            topSpeedKmh={topSpeedKmh}
-            settings={settings}
-          />
-        </>
-      ) : (
-        <ScrollView
-          style={styles.cockpit}
-          contentContainerStyle={styles.cockpitContent}
-          showsVerticalScrollIndicator={false}
-        >
-          {viewSwitch}
-          <View style={styles.dial}>
-            <Tachometer
-              rpm={rpm}
-              speedKmh={speedKmh}
-              throttlePct={bikeConnected ? throttlePct : null}
-              redlineRpm={settings.bikeProfile.redlineRpm}
-              redZoneRpm={settings.bikeProfile.shiftLightRpm}
-              shiftLightRpm={shiftLightRpm(settings)}
-              units={units}
-              size={Math.min(width - spacing.lg * 3, Math.max(210, Math.min(320, height - 612)))}
-            />
-          </View>
-          <GForce
-            accelMs2={accelMs2}
-            maxAccelMs2={stats.maxAccelMs2}
-            maxDecelMs2={stats.maxDecelMs2}
-          />
-          <MetricStrip
-            columns={3}
-            style={styles.panel}
-            metrics={[
-              {
-                label: hot ? 'Running hot' : 'Coolant',
-                value: formatNumber(
-                  bikeConnected && coolantTempC !== null ? convertTemp(coolantTempC, units) : null
-                ),
-                unit: tempUnitLabel(units),
-                color: hot ? colors.red : undefined,
-              },
-              {
-                label: lowBattery ? 'Low battery' : 'Battery',
-                value: formatNumber(bikeConnected ? batteryVoltage : null, 1),
-                unit: 'V',
-                color: lowBattery ? colors.amber : undefined,
-              },
-              { label: 'Throttle', value: formatNumber(bikeConnected ? throttlePct : null), unit: '%' },
-              ...(watchConnected
-                ? [
-                    { label: '♥ HR', value: formatNumber(heartRateBpm), unit: 'bpm', color: colors.hr },
-                    { label: 'RR', value: formatNumber(hrvRrMs), unit: 'ms' },
-                  ]
-                : []),
-              { label: 'Time', value: formatDuration(stats.durationMs) },
-              {
-                label: 'Distance',
-                value: formatNumber(convertDistance(stats.distanceKm, units), 1),
-                unit: distanceUnitLabel(units),
-              },
-              {
-                label: 'Top speed',
-                value: formatNumber(topSpeedKmh === null ? null : convertSpeed(topSpeedKmh, units)),
-                unit: speedUnitLabel(units),
-              },
-            ]}
-          />
-        </ScrollView>
+    <View style={styles.screen}>
+      {mapOpened && (
+        <Animated.View style={[StyleSheet.absoluteFill, { opacity: mapOpacity }]}
+          pointerEvents={view === 'map' ? 'auto' : 'none'}>
+          <LiveMap samples={shownSamples.current} units={units} mapStyle={settings.mapStyle} followLatest
+            height="100%" borderless showLegend={false} showStylePicker={false} controls="recenter"
+            bottomInset={insets.bottom + 96} />
+          <Vignette />
+        </Animated.View>
       )}
 
-      <RideDock
-        ready={ready}
-        recorderState={recorderState}
-        pauseReason={pauseReason}
-        pending={pending}
-        saveFailed={saveFailed}
-        highlights={rideHighlightsCount}
-        bike={bikeNotice}
-        recordingNote={recordingNote}
-        onOpenBike={openBikeSetup}
-        onStart={handleStart}
-        onPause={handlePause}
-        onResume={handleResume}
-        onStayPaused={handleStayPaused}
-        onHighlight={handleHighlight}
-        onFinish={handleFinish}
-        onKeepRide={() => setSaveFailed(false)}
-        onDiscard={handleDiscard}
-      />
+      <View style={[styles.column, { paddingTop: insets.top }]} pointerEvents="box-none">
+        <View style={styles.topBar}>
+          <LiveStatusBar note={note} />
+        </View>
+
+        {view === 'dial' ? (
+          <>
+            <RideNoticeBar notice={notice} highlights={rideHighlightsCount} action={noticeAction} />
+            <View style={styles.dialArea} onLayout={measureDial}>
+              {dialSize > 0 && (
+                <Dial rpm={rpm} speedKmh={speedKmh} gear={gear} redlineRpm={bikeProfile.redlineRpm}
+                  shiftLightRpm={shiftRpm} units={units} size={dialSize}
+                  pausedHint={!paused ? null : pauseReason === 'auto' ? 'Starts again with the ignition' : 'Resume when you are ready'} />
+              )}
+            </View>
+            <View style={styles.tray}>
+              <TripTray durationMs={stats.durationMs} distanceKm={stats.distanceKm} units={units}
+                heartRateBpm={watchState === 'connected' ? heartRateBpm : null} />
+            </View>
+          </>
+        ) : (
+          <>
+            <MapCapsule speedKmh={speedKmh} rpm={paused ? null : rpm} gear={gear}
+              redlineRpm={bikeProfile.redlineRpm} shiftLightRpm={shiftRpm} units={units} />
+            <View style={styles.mapNotice} pointerEvents="box-none">
+              <RideNoticeBar notice={notice} highlights={rideHighlightsCount} action={noticeAction} />
+            </View>
+            <View style={styles.mapWindow} pointerEvents="none" />
+          </>
+        )}
+
+        <RideDock ready={ready} view={view} recorderState={recorderState} pending={pending}
+          saveFailed={saveFailed} highlights={rideHighlightsCount}
+          hud={{ supported: overlaySupported, visible: hud.visible }}
+          // While idle the tab bar sits below and already clears the gesture area.
+          bottomInset={idle ? spacing.md : insets.bottom + 14}
+          onToggleView={toggleView} onToggleHud={hud.toggle} onStart={handleStart}
+          onPause={withHaptic(Haptics.ImpactFeedbackStyle.Medium, pauseRide)}
+          onResume={withHaptic(Haptics.ImpactFeedbackStyle.Heavy, resumeRide)}
+          onHighlight={withHaptic(Haptics.ImpactFeedbackStyle.Heavy, markRideHighlight)}
+          onFinish={handleFinish} onKeepRide={() => setSaveFailed(false)} />
+      </View>
 
       <BottomSheet
-        visible={sheet === 'finish'}
-        onClose={closeSheet}
-        title="Finish this ride?"
-        subtitle={`${formatDuration(stats.durationMs)} · ${formatNumber(convertDistance(stats.distanceKm, units), 1)} ${distanceUnitLabel(units)}. Recording stops and the ride is saved.`}
-      >
-        <ActionButton
-          label="Finish & save"
-          variant="primary"
-          size="lg"
-          onPress={() => {
-            closeSheet();
-            void finishRide();
-          }}
-        />
-        <ActionButton label="Keep riding" size="lg" onPress={closeSheet} />
-      </BottomSheet>
-
-      <BottomSheet
-        visible={sheet === 'noBike'}
-        onClose={closeSheet}
+        visible={askNoBike}
+        onClose={() => setAskNoBike(false)}
         title="Bike not connected"
         subtitle="Route only saves your path and elevation. Speed, RPM and acceleration stay empty until the bike connects."
       >
@@ -470,7 +315,7 @@ export default function RecordRideScreen() {
           variant="primary"
           size="lg"
           onPress={() => {
-            closeSheet();
+            setAskNoBike(false);
             openBikeSetup();
           }}
         />
@@ -478,86 +323,24 @@ export default function RecordRideScreen() {
           label="Record route only"
           size="lg"
           onPress={() => {
-            closeSheet();
+            setAskNoBike(false);
             void start();
           }}
         />
       </BottomSheet>
-
-      <FullScreenMapModal
-        visible={fullMapOpen}
-        onClose={() => setFullMapOpen(false)}
-        title={idle ? 'Map' : 'Current ride'}
-        samples={mapSamples}
-        metric={metric}
-        onChangeMetric={setMetric}
-        availableMetrics={availableMetrics}
-        units={units}
-        mapStyle={settings.mapStyle}
-        onChangeMapStyle={handleMapStyle}
-        followLatest
-        liveHud={{
-          speedKmh,
-          rpm,
-          heartRateBpm: watchConnected ? heartRateBpm : null,
-          distanceKm: stats.distanceKm,
-          durationMs: stats.durationMs,
-          recording,
-          autoPaused: pauseReason === 'auto',
-          manualPaused: pauseReason === 'manual',
-          highlightCount: rideHighlightsCount,
-          onPauseResume: recording ? handlePause : handleResume,
-          onMarkHighlight: handleHighlight,
-        }}
-      />
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  topBar: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
-  hudButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 36,
-    paddingHorizontal: 11,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+  column: { flex: 1 },
+  topBar: { paddingLeft: RIDE_MARGIN + 8, paddingRight: RIDE_MARGIN },
+  dialArea: {
+    flex: 1, alignItems: 'center', justifyContent: 'center', marginHorizontal: RIDE_MARGIN,
+    marginVertical: spacing.sm,
   },
-  hudButtonOn: {
-    borderColor: colors.accentBright,
-    backgroundColor: colors.accent,
-    shadowColor: colors.accent,
-    shadowOpacity: 0.9,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 10,
-  },
-  hudText: { color: colors.accent, fontSize: 12, fontWeight: '800' },
-  hudTextOn: { color: colors.primaryText },
-  pressed: { opacity: 0.7 },
-  viewSwitch: { width: 176 },
-  map: { flex: 1, minHeight: 220 },
-  mapSwitch: { position: 'absolute', top: 10, left: spacing.md },
-  metricPicker: { position: 'absolute', left: spacing.md, bottom: 24, alignItems: 'flex-start' },
-  cockpit: { flex: 1 },
-  cockpitContent: {
-    flexGrow: 1,
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
-    paddingTop: 10,
-    gap: spacing.md,
-  },
-  dial: { alignItems: 'center' },
-  panel: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.lg,
-  },
+  tray: { marginHorizontal: RIDE_MARGIN, marginBottom: 2 },
+  mapNotice: { paddingTop: spacing.sm },
+  mapWindow: { flex: 1 },
 });

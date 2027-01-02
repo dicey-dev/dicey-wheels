@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { colors, spacing } from '@/theme/colors';
-import { label as labelText, numeral } from '@/theme/typography';
+import { fonts, label as labelText, numeral } from '@/theme/typography';
 
 export interface Metric {
   label: string;
@@ -77,5 +77,5 @@ const styles = StyleSheet.create({
   value: { ...numeral, fontSize: 17 },
   valueLg: { fontSize: 22 },
   missing: { color: colors.textMuted },
-  unit: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
+  unit: { color: colors.textMuted, fontSize: 12, fontFamily: fonts.medium },
 });

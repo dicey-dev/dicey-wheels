@@ -14,8 +14,8 @@ import * as Haptics from 'expo-haptics';
 import { ObdPlugIcon } from '@/components/icons/DiceyIcons';
 import { AppContextValue } from '@/state/AppContext';
 import { OBD_FRESH_MS } from '@/telemetry/sensorFusion';
-import { colors, radii, RIDE_CONTROL_HEIGHT, spacing } from '@/theme/colors';
-import { body, heading } from '@/theme/typography';
+import { colors, DOCK_HEIGHT, radii, spacing } from '@/theme/colors';
+import { body, fonts, heading } from '@/theme/typography';
 import {
   AppSettings,
   ObdConnectionState,
@@ -23,9 +23,7 @@ import {
   TelemetrySample,
 } from '@/types';
 
-export const COOLANT_WARNING_C = 104;
-export const COOLANT_DANGER_C = 112;
-export const BATTERY_WARNING_V = 12.2;
+export { BATTERY_WARNING_V, COOLANT_DANGER_C, COOLANT_WARNING_C } from './rideAlerts';
 
 export type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
@@ -335,28 +333,30 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
-    borderRadius: radii.pill,
+    borderRadius: 10,
   },
-  buttonLg: { minHeight: RIDE_CONTROL_HEIGHT, borderRadius: radii.xl },
-  buttonText: { fontSize: 14, fontWeight: '700', flexShrink: 1 },
-  buttonTextLg: { fontSize: 16, fontWeight: '800', letterSpacing: 0.3 },
+  buttonLg: { minHeight: DOCK_HEIGHT, borderRadius: radii.md },
+  buttonText: { fontSize: 14, fontFamily: fonts.semibold, flexShrink: 1 },
+  buttonTextLg: { fontSize: 16, fontFamily: fonts.semibold, letterSpacing: 0.3 },
   segments: {
     flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderRadius: radii.pill,
+    backgroundColor: '#0A0C0F',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
     padding: 3,
   },
   segment: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 34,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radii.pill,
+    borderRadius: 7,
     paddingHorizontal: spacing.xs,
   },
   segmentSelected: { backgroundColor: colors.surfaceHighlight },
-  segmentText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
-  segmentTextSelected: { color: colors.accentBright, fontWeight: '700' },
+  segmentText: { color: colors.textSecondary, fontSize: 13, fontFamily: fonts.medium },
+  segmentTextSelected: { color: colors.text, fontFamily: fonts.semibold },
   sectionTitle: heading,
   waiting: {
     backgroundColor: colors.surface,
@@ -386,6 +386,6 @@ const styles = StyleSheet.create({
   },
   collapsibleHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56 },
   collapsibleTitle: { ...heading, fontSize: 16, flex: 1 },
-  collapsibleSummary: { color: colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'], flexShrink: 1 },
+  collapsibleSummary: { color: colors.textSecondary, fontSize: 13, fontFamily: fonts.regular, fontVariant: ['tabular-nums'], flexShrink: 1 },
   collapsibleBody: { paddingBottom: spacing.lg },
 });

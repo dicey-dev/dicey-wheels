@@ -221,6 +221,8 @@ internal class WatchHeartRateClient(
   /** The watch only accepts telemetry from a phone that listens for its buttons. */
   private var actionsSubscribed = false
   private val setup = WatchSetup(::begin)
+  /** True while the Dicey Watch app is connected and listening, not for a plain heart rate strap. */
+  val isCompanionReady: Boolean get() = setup.ready && actionsSubscribed
   private val writer = LatestFrameWriter(::writeTelemetry)
   private val timeout = Runnable { close("error", "Watch connection timed out") }
 
@@ -340,7 +342,7 @@ internal class WatchHeartRateClient(
   }
 
   fun sendTelemetry(data: Map<String, Any?>) {
-    if (!setup.ready || !actionsSubscribed) return
+    if (!isCompanionReady) return
     fun number(key: String) = data[key] as? Number
     writer.offer(encodeRideTelemetryFrame(
       obdConnected = data["obdConnected"] == true,

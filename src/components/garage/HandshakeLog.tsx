@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useAppState } from '@/state/AppContext';
 import { colors, fontMono, radii, spacing } from '@/theme/colors';
 
-const ink = { tx: colors.cyan, rx: colors.green, error: colors.red, info: colors.accentBright };
+const ink = { tx: colors.accentBright, rx: colors.green, error: colors.red, info: colors.accentBright };
 
 /** Last adapter messages. Mount it only while visible: it redraws on every line. */
 export function HandshakeLog() {

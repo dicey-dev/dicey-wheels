@@ -269,6 +269,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     settings, updateSettings, requestBluetoothPermissions
   );
 
+  // A watch running Dicey Watch has its own ride controls, so a mirrored notification would buzz twice.
+  const watchMirror = settings.watchMirrorEnabled && !watchDevice?.companionReady;
+  const watchMirrorRef = useRef(watchMirror);
+  watchMirrorRef.current = watchMirror;
+
   const startLocationWatcher = useCallback(async (): Promise<boolean> => {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -424,7 +429,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     if (recorderState === 'idle' || savingRef.current || !liveSample) return;
     const now = Date.now();
-    const { watchMirrorEnabled: enabled, unitSystem } = settings;
+    const enabled = watchMirror;
+    const { unitSystem } = settings;
     const state = saveFailed ? 'failed' : pauseReason ?? 'recording';
     const last = lastMirrorRef.current;
     if (last?.state === state && last.enabled === enabled && now - last.timestamp < 1900) return;
@@ -433,7 +439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const badge = rawObdRef.current.transport === 'simulator' ? 'DEMO · ' : '';
     void ObdBluetooth.updateRideNotification(saveFailed ? 'Save failed' : badge + title, subtitle, state, enabled)
       .catch(err => console.warn('[AppProvider] Ride notification update failed', err));
-  }, [liveSample, activeRideStats, pauseReason, recorderState, settings, saveFailed]);
+  }, [liveSample, activeRideStats, pauseReason, recorderState, settings, saveFailed, watchMirror]);
 
   useEffect(() => {
     const bgLocSub = ObdBluetooth.addListener('onBackgroundLocation', (sample) => {
@@ -525,7 +531,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
     void refresh();
-    const closed = ObdBluetooth.addListener('onOverlayClosed', () => setOverlayVisible(false));
+    const closed = ObdBluetooth.addListener('onOverlayClosed', () => {
+      autoHudShown.current = false;
+      setOverlayVisible(false);
+    });
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') void refresh();
     });
@@ -534,6 +543,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       foreground.remove();
     };
   }, [refreshOverlayPermission]);
+
+  // Auto HUD: leaving the app mid-ride floats the HUD, coming back or ending the ride puts it away.
+  const autoHudShown = useRef(false);
+  useEffect(() => {
+    if (!overlaySupported) return;
+    if (recorderState === 'idle') {
+      if (autoHudShown.current) {
+        autoHudShown.current = false;
+        void ObdBluetooth.hideOverlay().catch(() => {});
+        setOverlayVisible(false);
+      }
+      return;
+    }
+    if (!settings.autoHudEnabled) return;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'background' && overlayPermissionGranted && !overlayVisible) {
+        autoHudShown.current = true;
+        void ObdBluetooth.showOverlay().catch(() => false).then(shown => {
+          if (!shown) autoHudShown.current = false;
+          setOverlayVisible(shown);
+        });
+      } else if (state === 'active' && autoHudShown.current) {
+        autoHudShown.current = false;
+        void ObdBluetooth.hideOverlay().catch(() => {});
+        setOverlayVisible(false);
+      }
+    });
+    return () => subscription.remove();
+  }, [settings.autoHudEnabled, recorderState, overlayPermissionGranted, overlayVisible]);
 
   useEffect(() => {
     if (!overlayVisible) return;
@@ -552,7 +590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       rpm: rpm,
       rpmText: rpm === null ? '—' : String(Math.round(rpm)),
       redlineRpm: bikeProfile.redlineRpm,
-      shiftLightRpm: bikeProfile.shiftLightRpm,
+      shiftLightRpm: settings.shiftLightEnabled ? bikeProfile.shiftLightRpm : 0,
       coolantText: coolant === null ? '—' : `${Math.round(convertTemp(coolant, unitSystem))}${tempUnitLabel(unitSystem)}`,
       accelText: speed === null || liveSample?.obdSpeedKmh == null ? '—' : `${accel >= 0 ? '+' : ''}${accel.toFixed(2)}G`,
       hrText: heartRateBpm !== null ? `${Math.round(heartRateBpm)}` : '',
@@ -679,7 +717,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const recorder = recorderRef.current;
     if (savingRef.current || recorder.getState() === 'idle') return null;
     savingRef.current = true;
-    const mirror = settingsRef.current.watchMirrorEnabled;
+    const mirror = watchMirrorRef.current;
     try {
       const result = recorder.stopRide(titleOverride);
       syncRecorderState();
@@ -795,7 +833,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         if (state === 'idle') return;
       } else {
-        if (state === 'idle' || !settingsRef.current.watchMirrorEnabled) return;
+        if (state === 'idle' || !watchMirrorRef.current) return;
         if (expected !== (saveFailed ? 'failed' : recorder.getPauseReason() ?? 'recording')) return;
       }
       switch (action) {

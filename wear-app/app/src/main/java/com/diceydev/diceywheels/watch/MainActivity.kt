@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import com.diceydev.diceywheels.watch.ObsidianCockpitView.Prompt
@@ -22,25 +23,52 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
     private lateinit var cockpit: ObsidianCockpitView
     private val preferences by lazy { getSharedPreferences("watch", MODE_PRIVATE) }
 
-    /** Set once the rider has asked to go live, so the first launch opens on a clean screen. */
-    private var wantsLive = false
+    private enum class Goal { SHARE_HEART_RATE, START_RIDE, RECONNECT }
+
+    /** What the rider last asked for. Null on first launch, so that opens on a clean screen. */
+    private var goal: Goal? = null
+    /** Carry on with [goal] once the rider is back from a permission or settings screen. */
     private var startAfterFix = false
+    private var askedAtMs = 0L
+    /** Asked for by the Tile; runs when the screen is in front, where Android allows dialogs and services. */
+    private var launchGoal: Goal? = null
 
     private val stateListener: (WatchState) -> Unit = ::render
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        wantsLive = savedInstanceState?.getBoolean(KEY_WANTS_LIVE) == true
+        goal = savedInstanceState?.getString(KEY_GOAL)?.let(Goal::valueOf)
         startAfterFix = savedInstanceState?.getBoolean(KEY_START_AFTER_FIX) == true
+        askedAtMs = savedInstanceState?.getLong(KEY_ASKED_AT) ?: 0L
+        WatchTelemetryService.restore(this)
+        // A recreated screen still carries the intent that first opened it.
+        if (savedInstanceState == null) readLaunchGoal(intent)
         cockpit = ObsidianCockpitView(this, this)
         setContentView(cockpit)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readLaunchGoal(intent)
+    }
+
+    private fun readLaunchGoal(intent: Intent) {
+        // Reopening from recents replays the old intent, which must not start another ride.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        launchGoal = when {
+            intent.getBooleanExtra(EXTRA_AUTO_START_RIDE, false) -> Goal.START_RIDE
+            intent.getBooleanExtra(EXTRA_RECONNECT, false) -> Goal.RECONNECT
+            else -> null
+        }
     }
 
     /** Android may drop this screen while the rider is away in Settings. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(KEY_WANTS_LIVE, wantsLive)
+        outState.putString(KEY_GOAL, goal?.name)
         outState.putBoolean(KEY_START_AFTER_FIX, startAfterFix)
+        outState.putLong(KEY_ASKED_AT, askedAtMs)
     }
 
     override fun onStart() {
@@ -50,9 +78,20 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
 
     override fun onResume() {
         super.onResume()
-        // Back from a permission, Bluetooth or settings screen.
-        if (startAfterFix && missingPermissions().isEmpty() && bluetoothOn()) startBroadcast()
-        else render(WatchTelemetryService.state)
+        val asked = launchGoal
+        launchGoal = null
+        when {
+            asked != null -> pursue(asked)
+            // Back from a permission, Bluetooth or settings screen.
+            startAfterFix && missingPermissions().isEmpty() && bluetoothOn() -> pursue(goalAfterFix())
+            else -> render(WatchTelemetryService.state)
+        }
+    }
+
+    /** Coming back from Settings much later must not start a ride nobody expects any more. */
+    private fun goalAfterFix(): Goal {
+        val stale = SystemClock.elapsedRealtime() - askedAtMs > ASK_EXPIRES_MS
+        return goal?.takeUnless { it == Goal.START_RIDE && stale } ?: Goal.SHARE_HEART_RATE
     }
 
     override fun onStop() {
@@ -69,7 +108,7 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
 
     private fun promptFor(state: WatchState): Prompt? = when {
         state.broadcasting && state.issue == Issue.BLUETOOTH_OFF -> Prompt.BLUETOOTH_OFF
-        !state.broadcasting && !wantsLive -> null
+        !state.broadcasting && goal == null -> null
         missingPermissions().isNotEmpty() ->
             if (preferences.getBoolean(KEY_BLOCKED, false)) Prompt.PERMISSIONS_BLOCKED else Prompt.PERMISSIONS
         !state.broadcasting && !bluetoothOn() -> Prompt.BLUETOOTH_OFF
@@ -84,9 +123,16 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
     private fun bluetoothOn() =
         getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
 
-    override fun startBroadcast() {
+    override fun startRide() = pursue(Goal.START_RIDE)
+
+    override fun shareHeartRate() = pursue(Goal.SHARE_HEART_RATE)
+
+    override fun reconnect() = pursue(Goal.RECONNECT)
+
+    private fun pursue(next: Goal) {
         haptic(Haptics.Pattern.TAP)
-        wantsLive = true
+        goal = next
+        askedAtMs = SystemClock.elapsedRealtime()
         val missing = missingPermissions()
         if (missing.isNotEmpty()) {
             requestAccess(missing)
@@ -99,14 +145,33 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
             return
         }
         startAfterFix = false
-        WatchTelemetryService.start(this)
+        when (next) {
+            Goal.START_RIDE -> WatchTelemetryService.startRide(this)
+            Goal.SHARE_HEART_RATE -> WatchTelemetryService.start(this)
+            Goal.RECONNECT -> WatchTelemetryService.reconnect(this)
+        }
+        render(WatchTelemetryService.state)
+    }
+
+    override fun cancelStart() {
+        standDown()
+        WatchTelemetryService.cancelStart(this)
     }
 
     override fun stopBroadcast() {
-        haptic(Haptics.Pattern.TAP)
-        wantsLive = false
-        startAfterFix = false
+        standDown()
         WatchTelemetryService.stop(this)
+    }
+
+    override fun forgetRide() {
+        standDown()
+        WatchTelemetryService.forgetRide(this)
+    }
+
+    private fun standDown() {
+        haptic(Haptics.Pattern.TAP)
+        goal = null
+        startAfterFix = false
     }
 
     override fun ride(code: Byte) = WatchTelemetryService.sendAction(code)
@@ -144,7 +209,7 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
         if (requestCode != REQUEST_ACCESS || grantResults.isEmpty()) return
         val missing = missingPermissions()
         if (missing.isEmpty()) {
-            startBroadcast()
+            pursue(goal ?: Goal.SHARE_HEART_RATE)
             return
         }
         // Android stops showing the dialog after repeated refusals; only Settings helps then.
@@ -154,10 +219,15 @@ class MainActivity : Activity(), ObsidianCockpitView.Actions {
         render(WatchTelemetryService.state)
     }
 
-    private companion object {
-        const val REQUEST_ACCESS = 6101
-        const val KEY_WANTS_LIVE = "wantsLive"
-        const val KEY_START_AFTER_FIX = "startAfterFix"
-        const val KEY_BLOCKED = "permissionsBlocked"
+    companion object {
+        const val EXTRA_AUTO_START_RIDE = "com.diceydev.diceywheels.watch.EXTRA_AUTO_START_RIDE"
+        const val EXTRA_RECONNECT = "com.diceydev.diceywheels.watch.EXTRA_RECONNECT"
+
+        private const val REQUEST_ACCESS = 6101
+        private const val KEY_GOAL = "goal"
+        private const val KEY_ASKED_AT = "askedAt"
+        private const val ASK_EXPIRES_MS = 120_000L
+        private const val KEY_START_AFTER_FIX = "startAfterFix"
+        private const val KEY_BLOCKED = "permissionsBlocked"
     }
 }

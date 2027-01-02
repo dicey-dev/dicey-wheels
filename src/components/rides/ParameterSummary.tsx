@@ -4,7 +4,7 @@ import { Collapsible } from '@/components/live/shared';
 import { convertDistance, convertTemp, distanceUnitLabel, tempUnitLabel } from '@/config/bikeProfile';
 import { PID_DEFINITIONS } from '@/obd/pidRegistry';
 import { colors, spacing } from '@/theme/colors';
-import { label, numeral } from '@/theme/typography';
+import { fonts, label, numeral } from '@/theme/typography';
 import type { TelemetrySample, UnitSystem } from '@/types';
 
 const pidUnits = new Map(PID_DEFINITIONS.map(pid => [pid.shortName, pid.unit]));
@@ -98,7 +98,7 @@ export const ParameterSummary = memo(function ParameterSummary({ samples, units 
   if (!rows.length) return null;
 
   return (
-    <Collapsible title="ECU parameters" summary={String(rows.length)}>
+    <Collapsible title="All telemetry" summary={`${rows.length} ${rows.length === 1 ? 'channel' : 'channels'}`}>
       <View style={[styles.row, styles.head]}>
         <Text style={styles.name}>Parameter</Text>
         {['Min', 'Avg', 'Max'].map(label => <Text key={label} style={styles.label}>{label}</Text>)}
@@ -114,8 +114,8 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border, borderTopWidth: 1,
   },
   head: { borderTopWidth: 0, paddingTop: 0 },
-  name: { flex: 1.7, color: colors.textSecondary, fontWeight: '600', fontSize: 12 },
+  name: { flex: 1.7, color: colors.textSecondary, fontFamily: fonts.medium, fontSize: 12 },
   label: { ...label, flex: 1, textAlign: 'right' },
   value: { ...numeral, flex: 1, textAlign: 'right', fontSize: 13 },
-  status: { flex: 3, color: colors.text, textAlign: 'right', fontSize: 12 },
+  status: { flex: 3, color: colors.text, fontFamily: fonts.regular, textAlign: 'right', fontSize: 12 },
 });
