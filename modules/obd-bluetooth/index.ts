@@ -10,7 +10,21 @@ import type {
   WatchRideAction,
 } from '@/types';
 
-export type RideNotificationState = 'recording' | 'auto' | 'manual' | 'saving' | 'saved' | 'failed';
+export type RideNotificationState = 'recording' | 'auto' | 'manual' | 'saving' | 'saved' | 'failed' | 'companion';
+
+export interface WatchTelemetryPayload {
+  obdConnected: boolean;
+  imperial: boolean;
+  rideState: 'idle' | 'recording' | 'auto' | 'manual';
+  speedDisplay: number | null;
+  rpm: number | null;
+  redlineRpm: number;
+  /** Null when the rider has turned the shift light off. */
+  shiftRpm: number | null;
+  coolantDisplay: number | null;
+  accelG: number | null;
+  durationSec: number;
+}
 
 export interface RenderedShareCard {
   path: string;
@@ -30,7 +44,8 @@ type Events = {
   onOverlayClosed: Record<string, never>;
   onDeviceFound: BluetoothDeviceInfo;
   onWatchFound: WatchDeviceInfo;
-  onWatchState: { state: WatchConnectionState; message?: string | null };
+  /** `companion` arrives with a second "connected" once the Dicey Watch link is fully set up. */
+  onWatchState: { state: WatchConnectionState; message?: string | null; companion?: boolean };
   onWatchHeartRate: { bpm: number; timestamp: number; rrIntervalsMs: number[]; latestRrMs: number | null };
   onWatchBattery: { pct: number };
   onWatchRideAction: { action: WatchRideAction; state: RideNotificationState };
@@ -50,6 +65,7 @@ export interface ObdBluetoothModule {
   connectWatch(address: string): Promise<void>;
   disconnectWatch(): Promise<void>;
   updateRideNotification(title: string, subtitle: string, state: RideNotificationState, watchMirror: boolean): Promise<void>;
+  updateWatchTelemetry(data: WatchTelemetryPayload): Promise<void>;
   startScan(durationMs: number): Promise<void>;
   stopScan(): Promise<void>;
   connect(address: string, transport: 'classic' | 'ble'): Promise<void>;
@@ -98,6 +114,7 @@ export const ObdBluetooth: ObdBluetoothModule = native ?? {
   connectWatch: unavailable,
   async disconnectWatch() {},
   async updateRideNotification() {},
+  async updateWatchTelemetry() {},
   startScan: unavailable,
   async stopScan() {},
   connect: unavailable,

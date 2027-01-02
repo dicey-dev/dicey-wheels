@@ -609,7 +609,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const startRide = useCallback(
     async (title?: string): Promise<string> => {
       const isDemo = obdManager.getDevice()?.transport === 'simulator';
-      if (settingsRef.current.watchMirrorEnabled && Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+      // A dialog cannot be answered from the watch, so only ask while the phone app is open.
+      if (AppState.currentState === 'active' && settingsRef.current.watchMirrorEnabled && Platform.OS === 'android' && Number(Platform.Version) >= 33) {
         await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => {});
       }
       if (!isDemo) void startLocationWatcher();
@@ -640,6 +641,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     },
     [startLocationWatcher, clearWatchBeats, syncRecorderState]
   );
+
+  /**
+   * Android can refuse a foreground service while the phone app is in the background, and a ride
+   * without one would stop recording in the rider's pocket. So secure the service first; if that
+   * fails no ride starts and the watch asks for the phone app to be opened.
+   */
+  const startRideFromWatch = useCallback(async () => {
+    await ObdBluetooth.startRideService?.('Dicey Wheels — Recording Ride', 'Started from your watch');
+    try {
+      await startRide();
+    } catch (error) {
+      if (recorderRef.current.getState() === 'idle') await ObdBluetooth.stopRideService?.().catch(() => {});
+      throw error;
+    }
+  }, [startRide]);
 
   const pauseRide = useCallback(() => {
     void recorderRef.current.pauseRide();
@@ -722,14 +738,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const clearDtcs = useCallback(() => obdManager.clearDtcs(), []);
 
   const markRideHighlight = useCallback(() => recorderRef.current.markHighlight(), []);
+  const lastWatchPushRef = useRef<{ at: number; state: string; device: WatchDeviceInfo | null }>({
+    at: 0, state: '', device: null,
+  });
+
+  // Stream live bike telemetry to Dicey Watch, at most about twice a second.
+  useEffect(() => {
+    if (!watchDevice?.companionReady) return;
+    const now = Date.now();
+    const rideState: 'idle' | 'recording' | 'auto' | 'manual' =
+      recorderState === 'idle'
+        ? 'idle'
+        : recorderState === 'recording'
+        ? 'recording'
+        : pauseReason === 'auto'
+        ? 'auto'
+        : 'manual';
+    const prev = lastWatchPushRef.current;
+    if (prev.state === rideState && prev.device === watchDevice && now - prev.at < 450) return;
+    lastWatchPushRef.current = { at: now, state: rideState, device: watchDevice };
+
+    const { bikeProfile, unitSystem } = settings;
+    const speedKmh = liveFusionRef.current.currentMeasuredSpeedKmh(now);
+    const fresh = obdSnapshot.connected && now - obdSnapshot.timestamp <= OBD_FRESH_MS;
+    const rpmTime = obdSnapshot.rawReadings['010C']?.timestamp ?? obdSnapshot.timestamp;
+    const rpm = fresh && now - rpmTime <= OBD_FRESH_MS ? obdSnapshot.rpm : null;
+    const coolantAt = obdSnapshot.rawReadings['0105']?.timestamp ?? obdSnapshot.timestamp;
+    const coolant = fresh && now - coolantAt <= 45_000 ? obdSnapshot.coolantTempC : null;
+    const accelG = speedKmh !== null && liveSample?.obdSpeedKmh != null ? liveSample.accelG : null;
+
+    void ObdBluetooth.updateWatchTelemetry({
+      obdConnected: obdSnapshot.connected,
+      imperial: unitSystem === 'imperial',
+      rideState,
+      speedDisplay: speedKmh !== null ? convertSpeed(speedKmh, unitSystem) : null,
+      rpm,
+      redlineRpm: bikeProfile.redlineRpm,
+      shiftRpm: settings.shiftLightEnabled ? bikeProfile.shiftLightRpm : null,
+      coolantDisplay: coolant !== null ? convertTemp(coolant, unitSystem) : null,
+      accelG,
+      durationSec: Math.floor(activeRideStats.durationMs / 1000),
+    }).catch(() => {});
+  }, [watchDevice, settings, obdSnapshot, liveSample, recorderState, pauseReason, activeRideStats.durationMs]);
 
   useEffect(() => {
     const star = ObdBluetooth.addListener('onOverlayHighlight', markRideHighlight);
     const sub = ObdBluetooth.addListener('onWatchRideAction', ({ action, state: expected }) => {
       const recorder = recorderRef.current;
       const state = recorder.getState();
-      if (savingRef.current || state === 'idle' || !settingsRef.current.watchMirrorEnabled) return;
-      if (expected !== (saveFailed ? 'failed' : recorder.getPauseReason() ?? 'recording')) return;
+      if (savingRef.current) return;
+      const fromCompanion = expected === 'companion';
+      if (fromCompanion) {
+        if (action === 'start' && state === 'idle') {
+          void startRideFromWatch().catch(err => console.warn('[AppProvider] Watch start failed', err));
+          return;
+        }
+        if (state === 'idle') return;
+      } else {
+        if (state === 'idle' || !settingsRef.current.watchMirrorEnabled) return;
+        if (expected !== (saveFailed ? 'failed' : recorder.getPauseReason() ?? 'recording')) return;
+      }
       switch (action) {
         case 'pause_resume':
           if (state === 'recording') pauseRide();
@@ -747,7 +815,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     });
     return () => { sub.remove(); star.remove(); };
-  }, [pauseRide, resumeRide, stayPaused, markRideHighlight, stopRide, saveFailed]);
+  }, [startRideFromWatch, pauseRide, resumeRide, stayPaused, markRideHighlight, stopRide, saveFailed]);
 
   const value = useMemo<AppContextValue>(
     () => ({

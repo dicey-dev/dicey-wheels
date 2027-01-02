@@ -2,7 +2,7 @@
   "expo": {
     "name": "Dicey Wheels",
     "slug": "dicey-wheels",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "diceywheels",
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "com.diceydev.diceywheels",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0D0F12"
