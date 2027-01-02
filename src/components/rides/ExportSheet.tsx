@@ -190,7 +190,7 @@ export function ExportSheet({ ride, hasTrack, units, visible, onClose }: {
                 <Text style={styles.toggleText} maxFontSizeMultiplier={1.15}>Change photo</Text>
               </Pressable>
             )}
-            {hasSpeed && <Toggle label="Hide Speed" on={hideTopSpeed} onChange={setHideTopSpeed} />}
+            {hasSpeed && <Toggle label="Hide top speed" on={hideTopSpeed} onChange={setHideTopSpeed} />}
             {hasHeartRate && <Toggle label="Heart rate" on={showHeartRate} onChange={setShowHeartRate} />}
             {hasSpeed && <Toggle label="G-force" on={showDynamics} onChange={setShowDynamics} />}
           </ScrollView>

@@ -531,7 +531,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
     void refresh();
-    const closed = ObdBluetooth.addListener('onOverlayClosed', () => setOverlayVisible(false));
+    const closed = ObdBluetooth.addListener('onOverlayClosed', () => {
+      autoHudShown.current = false;
+      setOverlayVisible(false);
+    });
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') void refresh();
     });
@@ -541,14 +544,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [refreshOverlayPermission]);
 
-  // Auto HUD: leaving the app mid-ride floats the HUD, coming back puts it away again.
+  // Auto HUD: leaving the app mid-ride floats the HUD, coming back or ending the ride puts it away.
   const autoHudShown = useRef(false);
   useEffect(() => {
-    if (!overlaySupported || !settings.autoHudEnabled || recorderState === 'idle') return;
+    if (!overlaySupported) return;
+    if (recorderState === 'idle') {
+      if (autoHudShown.current) {
+        autoHudShown.current = false;
+        void ObdBluetooth.hideOverlay().catch(() => {});
+        setOverlayVisible(false);
+      }
+      return;
+    }
+    if (!settings.autoHudEnabled) return;
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'background' && overlayPermissionGranted && !overlayVisible) {
         autoHudShown.current = true;
-        void ObdBluetooth.showOverlay().catch(() => false).then(setOverlayVisible);
+        void ObdBluetooth.showOverlay().catch(() => false).then(shown => {
+          if (!shown) autoHudShown.current = false;
+          setOverlayVisible(shown);
+        });
       } else if (state === 'active' && autoHudShown.current) {
         autoHudShown.current = false;
         void ObdBluetooth.hideOverlay().catch(() => {});
