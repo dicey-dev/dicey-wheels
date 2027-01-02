@@ -1,7 +1,9 @@
 import { HeatmapMetric, TelemetrySample, UnitSystem } from '@/types';
 import {
+  convertElevation,
   convertSpeed,
   convertTemp,
+  elevationUnitLabel,
   speedUnitLabel,
   tempUnitLabel,
 } from '@/config/bikeProfile';
@@ -20,42 +22,60 @@ export interface MetricLegend {
 /** Muted slate used on route segments where the selected sensor had no valid reading. */
 export const MISSING_DATA_COLOR = '#475569';
 
-const OBSIDIAN_ICE_RAMP: ColorStop[] = [
-  { t: 0.0, rgb: [14, 165, 233] },  // #0EA5E9
-  { t: 0.35, rgb: [56, 189, 248] }, // #38BDF8
-  { t: 0.7, rgb: [129, 140, 248] }, // #818CF8
-  { t: 1.0, rgb: [232, 121, 249] }, // #E879F9
+/** Low to high: emerald, warm gold, crimson. */
+const HEAT_RAMP: ColorStop[] = [
+  { t: 0.0, rgb: [52, 211, 153] },  // #34D399
+  { t: 0.55, rgb: [245, 158, 11] }, // #F59E0B
+  { t: 1.0, rgb: [239, 68, 68] },   // #EF4444
 ];
 
 const METRIC_STOPS: Record<HeatmapMetric, ColorStop[]> = {
-  speed: OBSIDIAN_ICE_RAMP,
-  rpm: OBSIDIAN_ICE_RAMP,
+  speed: HEAT_RAMP,
+  rpm: HEAT_RAMP,
   accel: [
-    { t: 0.0, rgb: [244, 63, 94] },   // #F43F5E hard braking
-    { t: 0.32, rgb: [250, 204, 21] }, // #FACC15 light braking
+    { t: 0.0, rgb: [239, 68, 68] },   // hard braking
+    { t: 0.32, rgb: [245, 158, 11] }, // light braking
     { t: 0.5, rgb: [100, 116, 139] }, // neutral coast
-    { t: 0.72, rgb: [56, 189, 248] }, // #38BDF8 accel
-    { t: 1.0, rgb: [34, 197, 94] },   // #22C55E hard accel
+    { t: 1.0, rgb: [52, 211, 153] },  // hard accel
   ],
-  throttle: OBSIDIAN_ICE_RAMP,
+  throttle: HEAT_RAMP,
   coolant: [
-    { t: 0.0, rgb: [56, 189, 248] },  // warming up
-    { t: 0.45, rgb: [34, 197, 94] },  // optimal 80-96C
-    { t: 0.78, rgb: [250, 204, 21] }, // warm 100C
-    { t: 1.0, rgb: [244, 63, 94] },   // hot 108C+
+    { t: 0.0, rgb: [165, 172, 184] }, // warming up
+    { t: 0.45, rgb: [52, 211, 153] }, // optimal 80-96C
+    { t: 0.78, rgb: [249, 115, 22] }, // warm 100C
+    { t: 1.0, rgb: [239, 68, 68] },   // hot 108C+
   ],
+  elevation: HEAT_RAMP,
   hr: [
-    { t: 0.0, rgb: [125, 211, 252] }, // Z1 calm
-    { t: 0.35, rgb: [253, 164, 175] }, // Z2-Z3
-    { t: 0.7, rgb: [251, 113, 133] }, // #FB7185 Z4
-    { t: 1.0, rgb: [232, 121, 249] }, // #E879F9 peak HR
+    { t: 0.0, rgb: [165, 172, 184] }, // Z1 calm
+    { t: 0.5, rgb: [251, 113, 133] }, // Z3
+    { t: 1.0, rgb: [244, 63, 94] },   // #F43F5E peak HR
   ],
   hrv: [
     { t: 0.0, rgb: [244, 63, 94] },   // short RR (high load/stress)
-    { t: 0.45, rgb: [129, 140, 248] }, // mid RR
-    { t: 1.0, rgb: [56, 189, 248] },  // long RR (relaxed)
+    { t: 1.0, rgb: [165, 172, 184] }, // long RR (relaxed)
   ],
 };
+
+/** Observed low and high of a metric that has no fixed scale of its own. */
+export interface MetricRange {
+  min: number;
+  max: number;
+}
+
+/** Elevation only means something against the rest of the ride, so its colours use the ride's own range. */
+export function rideMetricRange(samples: TelemetrySample[], metric: HeatmapMetric): MetricRange | undefined {
+  if (metric !== 'elevation') return undefined;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const sample of samples) {
+    const value = getMetricValue(sample, metric);
+    if (value === null) continue;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return min === Infinity ? undefined : { min, max };
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -114,6 +134,8 @@ export function getMetricValue(
       return sample.coolantTempC !== null && Number.isFinite(sample.coolantTempC)
         ? sample.coolantTempC
         : null;
+    case 'elevation':
+      return sample.altitudeM !== null && Number.isFinite(sample.altitudeM) ? sample.altitudeM : null;
     case 'hr':
       return sample.heartRateBpm !== null &&
         sample.heartRateBpm !== undefined &&
@@ -131,8 +153,14 @@ export function getMetricValue(
   }
 }
 
-export function normalizeMetricValue(value: number, metric: HeatmapMetric): number {
+export function normalizeMetricValue(value: number, metric: HeatmapMetric, range?: MetricRange): number {
+  if (range) {
+    // A nearly flat ride stays one calm colour instead of turning sensor noise into peaks.
+    return clamp01((value - range.min) / Math.max(40, range.max - range.min));
+  }
   switch (metric) {
+    case 'elevation':
+      return clamp01(value / 2000);
     case 'speed':
       return clamp01(value / 135);
     case 'rpm':
@@ -150,91 +178,62 @@ export function normalizeMetricValue(value: number, metric: HeatmapMetric): numb
   }
 }
 
-export function getMetricColor(value: number | null, metric: HeatmapMetric): string {
+export function getMetricColor(value: number | null, metric: HeatmapMetric, range?: MetricRange): string {
   if (value === null || !Number.isFinite(value)) return MISSING_DATA_COLOR;
-  return interpolateStops(METRIC_STOPS[metric], normalizeMetricValue(value, metric));
+  return interpolateStops(METRIC_STOPS[metric], normalizeMetricValue(value, metric, range));
 }
 
-export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem): MetricLegend {
+export function getMetricLegend(metric: HeatmapMetric, units: UnitSystem, range?: MetricRange): MetricLegend {
+  const stop = (value: number, label: string) => ({ color: getMetricColor(value, metric, range), label });
   switch (metric) {
     case 'speed': {
-      const s = speedUnitLabel(units);
+      const unit = speedUnitLabel(units);
+      const shown = (kmh: number) => `${Math.round(convertSpeed(kmh, units))}`;
       return {
-        label: 'Bike Speed',
-        unit: s,
-        stops: [
-          { color: '#0EA5E9', label: `${Math.round(convertSpeed(20, units))}` },
-          { color: '#38BDF8', label: `${Math.round(convertSpeed(60, units))}` },
-          { color: '#818CF8', label: `${Math.round(convertSpeed(95, units))}` },
-          { color: '#E879F9', label: `${Math.round(convertSpeed(130, units))}+ ${s}` },
-        ],
+        label: 'Bike Speed', unit,
+        stops: [stop(0, '0'), stop(60, shown(60)), stop(95, shown(95)), stop(135, `${shown(130)}+ ${unit}`)],
       };
     }
     case 'rpm':
       return {
-        label: 'Engine RPM',
-        unit: 'rpm',
-        stops: [
-          { color: '#0EA5E9', label: '2k' },
-          { color: '#38BDF8', label: '5k' },
-          { color: '#818CF8', label: '7.5k' },
-          { color: '#E879F9', label: '9.5k' },
-        ],
+        label: 'Engine RPM', unit: 'rpm',
+        stops: [stop(2000, '2k'), stop(5000, '5k'), stop(7500, '7.5k'), stop(9500, '9.5k')],
       };
     case 'accel':
       return {
-        label: 'Accel / Brake',
-        unit: 'm/s²',
-        stops: [
-          { color: '#F43F5E', label: '-6 Brake' },
-          { color: '#64748B', label: '0' },
-          { color: '#22C55E', label: '+6 Accel' },
-        ],
+        label: 'Accel / Brake', unit: 'm/s²',
+        stops: [stop(-6, '-6 Brake'), stop(0, '0'), stop(6, '+6 Accel')],
       };
     case 'throttle':
       return {
-        label: 'Throttle',
-        unit: '%',
-        stops: [
-          { color: '#0EA5E9', label: '0%' },
-          { color: '#38BDF8', label: '35%' },
-          { color: '#818CF8', label: '70%' },
-          { color: '#E879F9', label: '100%' },
-        ],
+        label: 'Throttle', unit: '%',
+        stops: [stop(0, '0%'), stop(35, '35%'), stop(70, '70%'), stop(100, '100%')],
       };
     case 'coolant': {
-      const t = tempUnitLabel(units);
+      const unit = tempUnitLabel(units);
       return {
-        label: 'Coolant Temp',
-        unit: t,
-        stops: [
-          { color: '#38BDF8', label: `${Math.round(convertTemp(60, units))}${t}` },
-          { color: '#22C55E', label: `${Math.round(convertTemp(85, units))}${t}` },
-          { color: '#FACC15', label: `${Math.round(convertTemp(100, units))}${t}` },
-          { color: '#F43F5E', label: `${Math.round(convertTemp(110, units))}${t}` },
-        ],
+        label: 'Coolant Temp', unit,
+        stops: [60, 85, 100, 110].map((c) => stop(c, `${Math.round(convertTemp(c, units))}${unit}`)),
+      };
+    }
+    case 'elevation': {
+      const unit = elevationUnitLabel(units);
+      const { min, max } = range ?? { min: 0, max: 2000 };
+      return {
+        label: 'Elevation', unit,
+        stops: [min, (min + max) / 2, max].map((m, i) =>
+          stop(m, `${Math.round(convertElevation(m, units))}${i === 2 ? ` ${unit}` : ''}`)),
       };
     }
     case 'hr':
       return {
-        label: 'Heart Rate',
-        unit: 'bpm',
-        stops: [
-          { color: '#7DD3FC', label: '80' },
-          { color: '#FDA4AF', label: '115' },
-          { color: '#FB7185', label: '145' },
-          { color: '#E879F9', label: '175 bpm' },
-        ],
+        label: 'Heart Rate', unit: 'bpm',
+        stops: [stop(80, '80'), stop(115, '115'), stop(145, '145'), stop(175, '175 bpm')],
       };
     case 'hrv':
       return {
-        label: 'HRV (RR)',
-        unit: 'ms',
-        stops: [
-          { color: '#F43F5E', label: '350' },
-          { color: '#818CF8', label: '620' },
-          { color: '#38BDF8', label: '950 ms' },
-        ],
+        label: 'HRV (RR)', unit: 'ms',
+        stops: [stop(350, '350'), stop(620, '620'), stop(950, '950 ms')],
       };
   }
 }
@@ -288,6 +287,7 @@ export function buildMapPoints(
     }
   }
 
+  const range = rideMetricRange(samples, metric);
   return [...keepIndices]
     .sort((a, b) => a - b)
     .map((vi) => {
@@ -297,7 +297,7 @@ export function buildMapPoints(
         idx: item.idx,
         lat: item.s.latitude as number,
         lng: item.s.longitude as number,
-        color: getMetricColor(val, metric),
+        color: getMetricColor(val, metric, range),
         segment: item.s.segmentIndex ?? 0,
         ...(item.s.isHighlight ? { highlight: true } : {}),
       };

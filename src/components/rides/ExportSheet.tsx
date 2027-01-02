@@ -1,416 +1,228 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  useWindowDimensions,
-  View,
+  ActivityIndicator, Alert, type LayoutChangeEvent, Modal, Pressable, ScrollView, StyleSheet, Text,
+  useWindowDimensions, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import ObdBluetooth from '@/../modules/obd-bluetooth';
-import { SheetRow } from '@/components/live/BottomSheet';
-import { errorText, SegmentedControl, type IconName, type SegmentOption } from '@/components/live/shared';
+import { BottomSheet, SheetRow } from '@/components/live/BottomSheet';
+import { errorText, type IconName, SegmentedControl, type SegmentOption, tapHaptic } from '@/components/live/shared';
 import { exportAndShareRide, type RideExportFormat } from '@/export/rideExporter';
 import {
-  buildShareCardSpec,
-  type ShareCardFormat,
-  type ShareCardStyle,
-  type ShareRouteColorMode,
+  buildShareCardSpec, type ShareCardFormat, type ShareCardStyle, type ShareRouteColorMode,
 } from '@/export/shareCard';
 import { hasMeasuredObdSpeed } from '@/telemetry/rideStats';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, heading, label } from '@/theme/typography';
+import { body, fonts, heading } from '@/theme/typography';
 import type { RideDetail, UnitSystem } from '@/types';
 import { ShareCardPreview } from './ShareCardPreview';
 
-type ShareMode = 'social' | 'files';
-type SocialAction = 'share' | 'save';
+/** The card is the point of this screen, so it takes most of it. */
+const STAGE_SHARE = 0.58;
 
-const MODE_OPTIONS: ReadonlyArray<SegmentOption<ShareMode>> = [
-  { value: 'social', label: 'Share Card' },
-  { value: 'files', label: 'Export Data' },
+const FORMATS: ReadonlyArray<SegmentOption<ShareCardFormat>> = [
+  { value: 'story_9_16', label: '9:16' },
+  { value: 'wide_16_9', label: '16:9' },
+];
+const LOOKS: ReadonlyArray<SegmentOption<ShareCardStyle>> = [
+  { value: 'obsidian', label: 'Real Map' },
+  { value: 'photo', label: 'Photo' },
+  { value: 'transparent', label: 'Sticker' },
+];
+const ROUTES: ReadonlyArray<SegmentOption<ShareRouteColorMode>> = [
+  { value: 'heatmap', label: 'Heat' },
+  { value: 'cyan', label: 'Emerald' },
+  { value: 'white', label: 'White' },
 ];
 
-const FORMAT_OPTIONS: ReadonlyArray<SegmentOption<ShareCardFormat>> = [
-  { value: 'story_9_16', label: 'Story · 9:16' },
-  { value: 'wide_16_9', label: 'Wide · 16:9' },
+type Target = 'instagram' | 'x' | 'save';
+
+const TARGETS: ReadonlyArray<{ target: Target; label: string; icon: IconName; hint: string }> = [
+  { target: 'instagram', label: 'Instagram', icon: 'camera-outline', hint: 'Opens the share menu with the card' },
+  { target: 'x', label: 'X', icon: 'share-social-outline', hint: 'Opens the share menu with the card and a caption' },
+  { target: 'save', label: 'Save PNG', icon: 'download-outline', hint: 'Saves the card to your gallery' },
 ];
 
-const STYLE_OPTIONS: ReadonlyArray<{ id: ShareCardStyle; label: string; icon: IconName }> = [
-  { id: 'obsidian', label: 'Obsidian', icon: 'moon-outline' },
-  { id: 'photo', label: 'Photo', icon: 'image-outline' },
-  { id: 'transparent', label: 'Sticker', icon: 'layers-outline' },
-];
-
-const ROUTE_COLORS: ReadonlyArray<{ id: ShareRouteColorMode; label: string; swatch: string }> = [
-  { id: 'heatmap', label: 'Speed', swatch: colors.accent },
-  { id: 'cyan', label: 'Cyan', swatch: '#38BDF8' },
-  { id: 'white', label: 'White', swatch: '#F8FAFC' },
-];
-
-const FILE_FORMATS: ReadonlyArray<{ format: RideExportFormat; label: string; detail: string }> = [
+const FILES: ReadonlyArray<{ format: RideExportFormat; label: string; detail: string }> = [
   { format: 'gpx', label: 'GPX', detail: 'Route for maps and fitness apps' },
   { format: 'csv', label: 'CSV', detail: 'Every sample as a spreadsheet row' },
   { format: 'json', label: 'JSON', detail: 'The complete ride for your own tools' },
 ];
 
-export function ExportSheet({
-  ride,
-  hasTrack,
-  units,
-  visible,
-  onClose,
-}: {
+function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: on }} accessibilityLabel={label}
+      onPress={() => { tapHaptic(); onChange(!on); }} style={[styles.toggle, on && styles.toggleOn]}>
+      <Ionicons name={on ? 'checkmark' : 'add'} size={14} color={on ? colors.accent : colors.textMuted} />
+      <Text style={[styles.toggleText, on && styles.toggleTextOn]} maxFontSizeMultiplier={1.15}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function ExportSheet({ ride, hasTrack, units, visible, onClose }: {
   ride: RideDetail;
   hasTrack: boolean;
   units: UnitSystem;
   visible: boolean;
   onClose: () => void;
 }) {
-  const { width: screenW, height: screenH } = useWindowDimensions();
-  const [mode, setMode] = useState<ShareMode>('social');
+  const window = useWindowDimensions();
+  const [stage, setStage] = useState({ width: 0, height: 0 });
   const [format, setFormat] = useState<ShareCardFormat>('story_9_16');
   const [style, setStyle] = useState<ShareCardStyle>('obsidian');
-  const [routeColorMode, setRouteColorMode] = useState<ShareRouteColorMode>('heatmap');
+  const [routeColor, setRouteColor] = useState<ShareRouteColorMode>('heatmap');
   const [hideTopSpeed, setHideTopSpeed] = useState(false);
-  const [showHeartRate, setShowHeartRate] = useState(true);
-  const [showDynamics, setShowDynamics] = useState(true);
+  const [showHeartRate, setShowHeartRate] = useState(false);
+  const [showDynamics, setShowDynamics] = useState(false);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<SocialAction | null>(null);
-  const [exportingFile, setExportingFile] = useState<RideExportFormat | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Target | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [exporting, setExporting] = useState<RideExportFormat | null>(null);
+  const [saved, setSaved] = useState(false);
 
   const hasSpeed = hasMeasuredObdSpeed(ride.stats);
   const hasHeartRate = ride.stats.avgHeartRateBpm != null;
-
-  useEffect(() => {
-    if (!visible) return;
-    setStatusMessage(null);
-  }, [visible]);
+  const route = !hasSpeed && routeColor === 'heatmap' ? 'cyan' : routeColor;
 
   const spec = useMemo(
-    () =>
-      buildShareCardSpec(ride, {
-        format,
-        style,
-        routeColorMode,
-        units,
-        hideTopSpeed,
-        showHeartRate: hasHeartRate && showHeartRate,
-        showDynamics: hasSpeed && showDynamics,
-        backgroundPhotoUri: photoUri,
-      }),
-    [ride, format, style, routeColorMode, units, hideTopSpeed, hasHeartRate, showHeartRate, hasSpeed, showDynamics, photoUri]
+    () => buildShareCardSpec(ride, {
+      format, style, routeColorMode: route, units, hideTopSpeed, showHeartRate, showDynamics, backgroundPhotoUri: photoUri,
+    }),
+    [ride, format, style, route, units, hideTopSpeed, showHeartRate, showDynamics, photoUri]
   );
+  // The saved note belongs to the card it was said about.
+  useEffect(() => setSaved(false), [spec, visible]);
 
-  const pickPhoto = async () => {
+  const selectLook = async (next: ShareCardStyle) => {
+    if (next !== 'photo') {
+      setStyle(next);
+      return;
+    }
+    if (photoUri && style !== 'photo') {
+      setStyle('photo');
+      return;
+    }
     try {
       const uri = await ObdBluetooth.pickSharePhoto();
+      // Backing out of the picker leaves the card as it was.
       if (uri) {
         setPhotoUri(uri);
         setStyle('photo');
-        setStatusMessage(null);
       }
     } catch (error) {
       Alert.alert('Could not pick photo', errorText(error));
     }
   };
 
-  const selectStyle = (next: ShareCardStyle) => {
-    setStyle(next);
-    setStatusMessage(null);
-    if (next === 'photo' && !photoUri) {
-      void pickPhoto();
-    }
-  };
-
-  const runSocialShare = async (action: SocialAction) => {
-    setBusyAction(action);
-    setStatusMessage(null);
+  const send = async (target: Target) => {
+    tapHaptic();
+    setBusy(target);
+    setSaved(false);
     try {
-      const rendered = await ObdBluetooth.renderShareCard(JSON.stringify(spec));
-
-      if (action === 'save') {
-        await ObdBluetooth.saveShareCardToGallery(
-          rendered.path,
-          `${ride.title}-${format}`
-        );
-        setStatusMessage('Saved PNG to Pictures / Dicey Wheels.');
+      const { path } = await ObdBluetooth.renderShareCard(JSON.stringify(spec));
+      if (target === 'save') {
+        await ObdBluetooth.saveShareCardToGallery(path, `${ride.title}-${format}`);
+        setSaved(true);
       } else {
-        await ObdBluetooth.shareImageFile(
-          rendered.path,
-          format === 'wide_16_9' ? spec.caption : null
-        );
+        await ObdBluetooth.shareImageFile(path, target === 'x' ? spec.caption : null);
       }
     } catch (error) {
-      Alert.alert('Share failed', errorText(error));
+      Alert.alert(target === 'save' ? 'Could not save card' : 'Could not share card', errorText(error));
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
-  const shareFile = async (fileFormat: RideExportFormat) => {
-    setExportingFile(fileFormat);
+  const exportFile = async (file: RideExportFormat) => {
+    setExporting(file);
     try {
-      await exportAndShareRide(ride, fileFormat);
-      onClose();
+      await exportAndShareRide(ride, file);
+      setFilesOpen(false);
     } catch (error) {
       Alert.alert('Export failed', errorText(error));
     } finally {
-      setExportingFile(null);
+      setExporting(null);
     }
   };
 
-  const previewMaxW = Math.min(screenW - spacing.lg * 2, 420);
-  const previewMaxH = format === 'story_9_16' ? Math.min(screenH * 0.42, 360) : Math.min(screenH * 0.30, 240);
-  const busy = busyAction !== null;
-
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <SafeAreaView style={styles.screen} edges={['top', 'bottom', 'left', 'right']}>
+      <SafeAreaView style={styles.screen}>
         <View style={styles.header}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close share studio"
-            onPress={onClose}
-            hitSlop={12}
-            style={styles.closeBtn}
-          >
+          <Pressable accessibilityRole="button" accessibilityLabel="Close share studio" onPress={onClose} style={styles.close}>
             <Ionicons name="close" size={24} color={colors.text} />
           </Pressable>
-          <View style={styles.headerText}>
-            <Text style={styles.headerTitle} numberOfLines={1}>Share ride</Text>
-            <Text style={styles.headerSub} numberOfLines={1}>{ride.title}</Text>
+          <Text style={styles.title} numberOfLines={1} accessibilityRole="header">Share ride</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Export data as GPX, CSV or JSON"
+            onPress={() => setFilesOpen(true)} style={({ pressed }) => [styles.export, pressed && styles.pressed]}>
+            <Text style={styles.exportText} maxFontSizeMultiplier={1.15}>Export Data</Text>
+          </Pressable>
+        </View>
+
+        <View style={[styles.stage, { flexBasis: window.height * STAGE_SHARE }]}
+          onLayout={({ nativeEvent: { layout } }: LayoutChangeEvent) =>
+            setStage({ width: Math.round(layout.width), height: Math.round(layout.height) })}>
+          <ShareCardPreview spec={spec} maxWidth={stage.width} maxHeight={stage.height} />
+          {saved && (
+            <View style={styles.toast} accessibilityLiveRegion="polite">
+              <Ionicons name="checkmark-circle" size={16} color={colors.accent} />
+              <Text style={styles.toastText}>Saved to Pictures / Dicey Wheels</Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.controls}>
+          <View style={styles.line}>
+            <SegmentedControl options={FORMATS} value={format} onChange={setFormat} style={styles.format} />
+            <View style={styles.flex}>
+              <SegmentedControl options={LOOKS} value={style} onChange={(next) => void selectLook(next)} />
+            </View>
           </View>
-          <View style={styles.closeSpacer} />
-        </View>
-
-        <View style={styles.topSwitch}>
-          <SegmentedControl options={MODE_OPTIONS} value={mode} onChange={setMode} />
-        </View>
-
-        {mode === 'social' ? (
-          <>
-            <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-              <SegmentedControl options={FORMAT_OPTIONS} value={format} onChange={setFormat} />
-
-              <View style={styles.previewStage}>
-                <ShareCardPreview spec={spec} maxWidth={previewMaxW} maxHeight={previewMaxH} />
-              </View>
-
-              {/* Style & route color controls */}
-              <View style={styles.controlsCard}>
-                <View style={styles.controlRow}>
-                  <Text style={styles.controlLabel}>Style</Text>
-                  <View style={styles.chipRow}>
-                    {STYLE_OPTIONS.map((opt) => {
-                      const active = style === opt.id;
-                      return (
-                        <Pressable
-                          key={opt.id}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => selectStyle(opt.id)}
-                          style={[styles.chip, active && styles.chipActive]}
-                        >
-                          <Ionicons name={opt.icon} size={14} color={active ? colors.accentBright : colors.textSecondary} />
-                          <Text style={[styles.chipText, active && styles.chipTextActive]}>{opt.label}</Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                {style === 'photo' && (
-                  <Pressable onPress={() => void pickPhoto()} style={styles.photoPickerBtn}>
-                    <Ionicons name="images-outline" size={16} color={colors.accent} />
-                    <Text style={styles.photoPickerText}>
-                      {photoUri ? 'Change background photo' : 'Choose photo from gallery'}
-                    </Text>
-                  </Pressable>
-                )}
-
-                {hasTrack && (
-                  <View style={styles.controlRow}>
-                    <Text style={styles.controlLabel}>Route</Text>
-                    <View style={styles.chipRow}>
-                      {ROUTE_COLORS.map((opt) => {
-                        const disabled = opt.id === 'heatmap' && !hasSpeed;
-                        const active = (disabled ? 'cyan' : routeColorMode) === opt.id && !disabled;
-                        return (
-                          <Pressable
-                            key={opt.id}
-                            disabled={disabled}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: active, disabled }}
-                            onPress={() => setRouteColorMode(opt.id)}
-                            style={[styles.chip, active && styles.chipActive, disabled && styles.chipDisabled]}
-                          >
-                            <View style={[styles.swatch, { backgroundColor: opt.swatch }]} />
-                            <Text style={[styles.chipText, active && styles.chipTextActive]}>{opt.label}</Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                )}
-
-                <View style={styles.controlRow}>
-                  <Text style={styles.controlLabel}>Stats</Text>
-                  <View style={styles.chipRow}>
-                    {hasSpeed && (
-                      <Pressable
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: hideTopSpeed }}
-                        onPress={() => setHideTopSpeed((v) => !v)}
-                        style={[styles.chip, hideTopSpeed && styles.chipWarn]}
-                      >
-                        <Ionicons
-                          name={hideTopSpeed ? 'eye-off-outline' : 'speedometer-outline'}
-                          size={14}
-                          color={hideTopSpeed ? colors.amber : colors.textSecondary}
-                        />
-                        <Text style={[styles.chipText, hideTopSpeed && styles.chipTextWarn]}>
-                          {hideTopSpeed ? 'Top speed hidden' : 'Hide top speed'}
-                        </Text>
-                      </Pressable>
-                    )}
-                    {hasSpeed && (
-                      <Pressable
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: showDynamics }}
-                        onPress={() => setShowDynamics((v) => !v)}
-                        style={[styles.chip, showDynamics && styles.chipActive]}
-                      >
-                        <Text style={[styles.chipText, showDynamics && styles.chipTextActive]}>Accel / Brake</Text>
-                      </Pressable>
-                    )}
-                    {hasHeartRate && (
-                      <Pressable
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: showHeartRate }}
-                        onPress={() => setShowHeartRate((v) => !v)}
-                        style={[styles.chip, showHeartRate && styles.chipHr]}
-                      >
-                        <Ionicons name="heart" size={13} color={showHeartRate ? colors.hr : colors.textMuted} />
-                        <Text style={[styles.chipText, showHeartRate && styles.chipTextHr]}>HR</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                </View>
-              </View>
-
-              {format === 'wide_16_9' && (
-                <View style={styles.captionBox}>
-                  <Text style={styles.captionLabel}>SHARE CAPTION</Text>
-                  <Text style={styles.captionText}>{spec.caption}</Text>
-                </View>
-              )}
-
-              {style === 'transparent' && (
-                <Text style={styles.hint}>
-                  Sticker exports a transparent PNG you can layer over photos or stories in any app.
-                </Text>
-              )}
-
-              {statusMessage && (
-                <View style={styles.statusBanner}>
-                  <Ionicons name="checkmark-circle" size={16} color={colors.green} />
-                  <Text style={styles.statusText}>{statusMessage}</Text>
-                </View>
-              )}
-            </ScrollView>
-
-            {/* Primary share action dock */}
-            <View style={styles.dock}>
-              <View style={styles.primaryActions}>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => void runSocialShare('share')}
-                  style={({ pressed }) => [
-                    styles.actionBtn,
-                    styles.actionPrimary,
-                    pressed && styles.pressed,
-                    busy && styles.disabled,
-                  ]}
-                >
-                  {busyAction === 'share' ? (
-                    <ActivityIndicator color={colors.primaryText} size="small" />
-                  ) : (
-                    <Ionicons
-                      name="share-social-outline"
-                      size={18}
-                      color={colors.primaryText}
-                    />
-                  )}
-                  <Text
-                    style={[styles.actionText, styles.actionPrimaryText]}
-                    numberOfLines={1}
-                  >
-                    Share Card
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => void runSocialShare('save')}
-                  style={({ pressed }) => [
-                    styles.actionBtn,
-                    styles.actionSecondary,
-                    pressed && styles.pressed,
-                    busy && styles.disabled,
-                  ]}
-                >
-                  {busyAction === 'save' ? (
-                    <ActivityIndicator color={colors.text} size="small" />
-                  ) : (
-                    <Ionicons
-                      name="download-outline"
-                      size={18}
-                      color={colors.text}
-                    />
-                  )}
-                  <Text
-                    style={[styles.actionText, styles.actionSecondaryText]}
-                    numberOfLines={1}
-                  >
-                    Save PNG
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-          </>
-        ) : (
-          <ScrollView contentContainerStyle={styles.filesContent}>
-            <View style={styles.filesCard}>
-              {FILE_FORMATS.map(({ format: fileFmt, label: fileLabel, detail }) => {
-                const noRoute = fileFmt === 'gpx' && !hasTrack;
-                return (
-                  <SheetRow
-                    key={fileFmt}
-                    label={fileLabel}
-                    icon="download-outline"
-                    detail={
-                      noRoute
-                        ? 'Unavailable. This ride has no GPS route; CSV and JSON still have everything else.'
-                        : detail
-                    }
-                    busy={exportingFile === fileFmt}
-                    disabled={noRoute || (exportingFile !== null && exportingFile !== fileFmt)}
-                    onPress={() => void shareFile(fileFmt)}
-                  />
-                );
-              })}
-            </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bleed} contentContainerStyle={styles.row}>
+            {hasTrack && (
+              <SegmentedControl options={hasSpeed ? ROUTES : ROUTES.slice(1)} value={route} onChange={setRouteColor}
+                style={hasSpeed ? styles.route : styles.routeShort} />
+            )}
+            {style === 'photo' && (
+              <Pressable accessibilityRole="button" onPress={() => void selectLook('photo')} style={styles.toggle}>
+                <Ionicons name="image-outline" size={14} color={colors.textSecondary} />
+                <Text style={styles.toggleText} maxFontSizeMultiplier={1.15}>Change photo</Text>
+              </Pressable>
+            )}
+            {hasSpeed && <Toggle label="Hide Speed" on={hideTopSpeed} onChange={setHideTopSpeed} />}
+            {hasHeartRate && <Toggle label="Heart rate" on={showHeartRate} onChange={setShowHeartRate} />}
+            {hasSpeed && <Toggle label="G-force" on={showDynamics} onChange={setShowDynamics} />}
           </ScrollView>
-        )}
+        </View>
+
+        <View style={styles.dock}>
+          {TARGETS.map(({ target, label, icon, hint }, index) => (
+            <Pressable key={target} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint}
+              accessibilityState={{ busy: busy === target, disabled: busy !== null }} disabled={busy !== null}
+              onPress={() => void send(target)}
+              style={({ pressed }) => [styles.target, index > 0 && styles.divided, pressed && styles.pressed,
+                busy !== null && busy !== target && styles.dim]}>
+              {busy === target ? <ActivityIndicator size="small" color={colors.accent} />
+                : <Ionicons name={icon} size={20} color={colors.text} />}
+              <Text style={styles.targetText} numberOfLines={1} maxFontSizeMultiplier={1.15}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <BottomSheet visible={filesOpen} onClose={() => setFilesOpen(false)} title="Export data"
+          subtitle="Files include the full recorded route and telemetry.">
+          <View>
+            {FILES.map(({ format: file, label, detail }) => {
+              const noRoute = file === 'gpx' && !hasTrack;
+              return (
+                <SheetRow key={file} label={label} icon="document-outline" busy={exporting === file}
+                  detail={noRoute ? 'This ride has no GPS route. CSV and JSON still have everything else.' : detail}
+                  disabled={noRoute || (exporting !== null && exporting !== file)} onPress={() => void exportFile(file)} />
+              );
+            })}
+          </View>
+        </BottomSheet>
       </SafeAreaView>
     </Modal>
   );
@@ -418,125 +230,44 @@ export function ExportSheet({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+  flex: { flex: 1 },
+  pressed: { opacity: 0.65 },
+  dim: { opacity: 0.4 },
+  header: { flexDirection: 'row', alignItems: 'center', height: 56, paddingLeft: 4, paddingRight: spacing.lg },
+  close: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  title: { ...heading, flex: 1, fontFamily: fonts.medium },
+  export: {
+    minHeight: 36, justifyContent: 'center', paddingHorizontal: 14, borderRadius: radii.pill, borderWidth: 1,
+    borderColor: colors.border, backgroundColor: colors.surface,
   },
-  closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  closeSpacer: { width: 44 },
-  headerText: { flex: 1, alignItems: 'center' },
-  headerTitle: heading,
-  headerSub: { color: colors.textSecondary, fontSize: 12 },
-  topSwitch: { paddingHorizontal: spacing.lg, paddingTop: spacing.md },
-  scrollContent: { padding: spacing.lg, gap: spacing.md, paddingBottom: 20 },
-  previewStage: { paddingVertical: spacing.xs, alignItems: 'center', justifyContent: 'center' },
-  controlsCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: spacing.md,
+  exportText: { color: colors.text, fontFamily: fonts.medium, fontSize: 14 },
+  // May shrink on a short screen, so the share buttons always stay in view.
+  stage: { flexGrow: 1, flexShrink: 1, marginHorizontal: spacing.lg, alignItems: 'center', justifyContent: 'center' },
+  toast: {
+    position: 'absolute', bottom: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
+    paddingHorizontal: 14, minHeight: 40, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.edge,
+    backgroundColor: colors.dock,
   },
-  controlRow: { gap: 8 },
-  controlLabel: label,
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: radii.pill,
-    backgroundColor: colors.surfaceElevated,
-    borderWidth: 1,
-    borderColor: colors.border,
+  toastText: { ...body, color: colors.text },
+  controls: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  line: { flexDirection: 'row', gap: spacing.sm },
+  format: { width: 108 },
+  route: { width: 212 },
+  routeShort: { width: 150 },
+  bleed: { marginHorizontal: -spacing.lg, flexGrow: 0 },
+  row: { gap: spacing.sm, paddingHorizontal: spacing.lg, alignItems: 'center' },
+  toggle: {
+    flexDirection: 'row', alignItems: 'center', gap: 5, height: 42, paddingHorizontal: 12, borderRadius: 10,
+    borderWidth: 1, borderColor: colors.border, backgroundColor: '#0A0C0F',
   },
-  chipActive: { backgroundColor: colors.accentMuted, borderColor: colors.accent },
-  chipWarn: { backgroundColor: colors.amberMuted, borderColor: colors.amber },
-  chipHr: { backgroundColor: colors.hrMuted, borderColor: colors.hr },
-  chipDisabled: { opacity: 0.4 },
-  chipText: { color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' },
-  chipTextActive: { color: colors.accentBright },
-  chipTextWarn: { color: colors.amber },
-  chipTextHr: { color: colors.hr },
-  swatch: { width: 8, height: 8, borderRadius: 4 },
-  photoPickerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    borderRadius: radii.md,
-    backgroundColor: colors.surfaceElevated,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  photoPickerText: { color: colors.accent, fontSize: 13, fontWeight: '600' },
-  captionBox: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: 4,
-  },
-  captionLabel: label,
-  captionText: { color: colors.textSecondary, fontSize: 12.5, lineHeight: 18 },
-  hint: { ...body, fontSize: 12, textAlign: 'center' },
-  statusBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.greenMuted,
-    borderWidth: 1,
-    borderColor: colors.green,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 10,
-  },
-  statusText: { color: colors.text, fontSize: 13, fontWeight: '600', flex: 1 },
+  toggleOn: { borderColor: colors.accent, backgroundColor: colors.accentMuted },
+  toggleText: { color: colors.textSecondary, fontFamily: fonts.medium, fontSize: 13 },
+  toggleTextOn: { color: colors.text },
   dock: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    backgroundColor: colors.surface,
-    gap: spacing.sm,
+    flexDirection: 'row', marginHorizontal: spacing.md, marginBottom: spacing.md, borderRadius: radii.lg,
+    borderWidth: 1, borderColor: colors.edge, backgroundColor: colors.dock,
   },
-  primaryActions: { flexDirection: 'row', gap: spacing.sm },
-  actionBtn: {
-    flex: 1,
-    minHeight: 50,
-    borderRadius: radii.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-  },
-  actionPrimary: { backgroundColor: colors.accent },
-  actionSecondary: {
-    backgroundColor: colors.surfaceElevated,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  actionText: { fontSize: 14.5, fontWeight: '700' },
-  actionPrimaryText: { color: colors.primaryText },
-  actionSecondaryText: { color: colors.text },
-  filesContent: { padding: spacing.lg },
-  filesCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: spacing.md,
-  },
-  pressed: { opacity: 0.78 },
-  disabled: { opacity: 0.5 },
+  target: { flex: 1, minHeight: 62, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  divided: { borderLeftWidth: 1, borderLeftColor: colors.border },
+  targetText: { color: colors.text, fontFamily: fonts.medium, fontSize: 13 },
 });

@@ -6,7 +6,7 @@ import {
 } from '@/config/bikeProfile';
 import { useAppState, type AppContextValue } from '@/state/AppContext';
 import { colors, spacing } from '@/theme/colors';
-import { body, label, numeral } from '@/theme/typography';
+import { body, fonts, label, numeral } from '@/theme/typography';
 import type { CalibrationOffsets, ObdSnapshot } from '@/types';
 import { Rows, saveSettings, StepperRow } from './ui';
 
@@ -28,7 +28,7 @@ export const CalibrationSection = memo(function CalibrationSection({ calibration
     ]);
 
   return (
-    <Collapsible title="Sensor offsets" summary={adjusted ? 'Adjusted' : 'Factory readings'}
+    <Collapsible title="Calibration" summary={adjusted ? 'Adjusted' : 'Factory readings'}
       summaryColor={adjusted ? colors.accent : undefined}>
       <Rows>
         <OffsetPreview />
@@ -88,9 +88,9 @@ const styles = StyleSheet.create({
   head: label,
   name: { flex: 1.4 },
   cell: { flex: 1, textAlign: 'right' },
-  body: { ...body, color: colors.text, fontWeight: '600' },
-  unit: { color: colors.textMuted, fontSize: 12 },
-  raw: { ...numeral, color: colors.textSecondary, fontSize: 15, fontWeight: '600' },
+  body: { ...body, color: colors.text, fontFamily: fonts.medium },
+  unit: { color: colors.textMuted, fontFamily: fonts.regular, fontSize: 12 },
+  raw: { ...numeral, color: colors.textSecondary, fontSize: 15, fontFamily: fonts.medium },
   value: { ...numeral, fontSize: 15 },
   changed: { color: colors.accentBright },
   hint: { ...body, fontSize: 12, color: colors.textMuted },

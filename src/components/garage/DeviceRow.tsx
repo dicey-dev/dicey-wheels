@@ -1,7 +1,7 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing } from '@/theme/colors';
-import { numeral } from '@/theme/typography';
+import { fonts, numeral } from '@/theme/typography';
 
 /** One Bluetooth device in a paired or nearby list. */
 export function DeviceRow({ name, detail, likely, busy, connecting, onPress }: {
@@ -34,6 +34,6 @@ const styles = StyleSheet.create({
   dim: { opacity: 0.5 },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surfaceHighlight },
   likely: { backgroundColor: colors.accent },
-  name: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  detail: { ...numeral, color: colors.textMuted, fontSize: 11, fontWeight: '400', marginTop: 3 },
+  name: { color: colors.text, fontSize: 14, fontFamily: fonts.medium },
+  detail: { ...numeral, color: colors.textMuted, fontSize: 11, fontFamily: fonts.regular, marginTop: 3 },
 });

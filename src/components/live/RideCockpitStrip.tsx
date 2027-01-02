@@ -11,7 +11,7 @@ import {
   speedUnitLabel,
 } from '@/config/bikeProfile';
 import { colors, spacing } from '@/theme/colors';
-import { label as labelText, numeral } from '@/theme/typography';
+import { fonts, label as labelText, numeral } from '@/theme/typography';
 import { AppSettings } from '@/types';
 import { formatNumber, formatSigned, shiftLightRpm } from './shared';
 
@@ -106,13 +106,13 @@ const styles = StyleSheet.create({
   },
   hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
   speed: { flex: 1, flexDirection: 'row', alignItems: 'baseline', gap: 6 },
-  speedValue: { ...numeral, fontSize: 60, lineHeight: 64, fontWeight: '800', letterSpacing: -2 },
-  speedUnit: { color: colors.textSecondary, fontSize: 14, fontWeight: '600' },
-  speedMissing: { color: colors.textMuted, fontSize: 34, fontWeight: '500' },
+  speedValue: { ...numeral, fontSize: 60, lineHeight: 64, fontFamily: fonts.semibold, letterSpacing: -2 },
+  speedUnit: { color: colors.textSecondary, fontSize: 14, fontFamily: fonts.medium },
+  speedMissing: { color: colors.textMuted, fontSize: 34, fontFamily: fonts.medium },
   missing: { color: colors.textMuted },
   reading: { alignItems: 'flex-end', gap: 2, minWidth: 62 },
   force: { minWidth: 76 },
   label: labelText,
   value: { ...numeral, fontSize: 21 },
-  unit: { color: colors.textMuted, fontSize: 13, fontWeight: '600' },
+  unit: { color: colors.textMuted, fontSize: 13, fontFamily: fonts.medium },
 });

@@ -2,16 +2,16 @@
   "expo": {
     "name": "Dicey Wheels",
     "slug": "dicey-wheels",
-    "version": "0.3.2",
+    "version": "0.4.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "diceywheels",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#080A0F",
+    "backgroundColor": "#07080A",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#080A0F"
+      "backgroundColor": "#07080A"
     },
     "ios": {
       "supportsTablet": false,
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "com.diceydev.diceywheels",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0D0F12"

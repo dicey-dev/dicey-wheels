@@ -3,14 +3,12 @@ package com.diceydev.obdbluetooth
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -18,180 +16,53 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.text.TextPaint
 import android.text.TextUtils
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Renders high-resolution Obsidian Ice ride share cards (1080x1920 vertical 9:16 &
- * 1200x675 widescreen 16:9) in obsidian, photo-overlay, or transparent sticker modes.
+ * Renders Carbon Chrono ride share cards (1080x1920 vertical 9:16 and 1200x675 widescreen 16:9) over a real
+ * street map, over the rider's photo, or as a transparent sticker. See [ShareCardSpec] for the input.
  */
 object RideShareCardRenderer {
-  private const val BG_OBSIDIAN = 0xFF080A0F.toInt()
-  private const val SURFACE_CARD = 0xDC11141C.toInt()
-  private const val SURFACE_PILL = 0xE61A1F2B.toInt()
-  private const val BORDER_SUBTLE = 0xFF242B3A.toInt()
-  private const val TEXT_PRIMARY = 0xFFF4F6FA.toInt()
-  private const val TEXT_SECONDARY = 0xFFA0AABF.toInt()
-  private const val TEXT_MUTED = 0xFF8190A8.toInt()
-  private const val ACCENT_CYAN = 0xFF38BDF8.toInt()
-  private const val ACCENT_RED = 0xFFF43F5E.toInt()
-  private const val ACCENT_GREEN = 0xFF22C55E.toInt()
-  private const val ACCENT_GOLD = 0xFFFACC15.toInt()
-  private const val ACCENT_PURPLE = 0xFF818CF8.toInt()
-
-  data class RoutePoint(
-    val x: Float,
-    val y: Float,
-    val color: Int,
-    val segment: Int,
-    val highlight: Boolean
-  )
-
-  data class CardStat(
-    val label: String,
-    val value: String,
-    val unit: String,
-    val accentColor: Int?
-  )
-
   fun renderToCacheFile(context: Context, specJson: String): File {
-    val spec = JSONObject(specJson)
-    val format = spec.optString("format", "story_9_16")
-    val style = spec.optString("style", "obsidian")
-    val isWide = format == "wide_16_9"
-    val width = spec.optInt("width", if (isWide) 1200 else 1080).coerceIn(320, 2160)
-    val height = spec.optInt("height", if (isWide) 675 else 1920).coerceIn(320, 2400)
-    val title = spec.optString("title", "Motorcycle Ride")
-    val dateLabel = spec.optString("dateLabel", "")
-    val bikeLabel = spec.optString("bikeLabel", "Motorcycle")
-    val brandLabel = spec.optString("brandLabel", "DICEY WHEELS")
-    val isSimulated = spec.optBoolean("isSimulated", false)
-    val photoUri = spec.optString("backgroundPhotoUri", "").takeIf { it.isNotBlank() && it != "null" }
+    val spec = ShareCardSpec.parse(specJson)
+    val bitmap = Bitmap.createBitmap(spec.width, spec.height, Bitmap.Config.ARGB_8888)
+    try {
+      val canvas = Canvas(bitmap)
+      // Layouts are measured on the standard card sizes and scaled to whatever was asked for.
+      val scale = if (spec.isWide) min(spec.width / 1200f, spec.height / 675f)
+        else min(spec.width / 1080f, spec.height / 1920f)
+      val w = spec.width / scale
+      val h = spec.height / scale
+      canvas.scale(scale, scale)
 
-    val routePoints = parseRoutePoints(spec.optJSONArray("routePoints"))
-    val primaryStats = parseStats(spec.optJSONArray("stats"))
-    val secondaryPills = parseStats(spec.optJSONArray("secondaryPills"))
-
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val isTransparent = style == "transparent"
-
-    when (style) {
-      "transparent" -> canvas.drawColor(Color.TRANSPARENT)
-      "photo" -> {
-        val drewPhoto = photoUri != null && drawPhotoBackground(context, canvas, width, height, photoUri)
-        if (!drewPhoto) drawObsidianBackground(canvas, width, height, format)
-        else drawPhotoScrim(canvas, width, height, format)
+      val hasPhoto = spec.style == "photo" && spec.photoUri != null &&
+        drawPhotoBackground(context, canvas, w.toInt(), h.toInt(), spec.photoUri)
+      val painter = CardPainter(context, canvas, spec, w, h, sticker = spec.style == "transparent")
+      when {
+        hasPhoto && spec.isWide -> painter.widePhoto()
+        hasPhoto -> painter.storyPhoto()
+        spec.isWide -> painter.wide()
+        else -> painter.story()
       }
-      else -> drawObsidianBackground(canvas, width, height, format)
-    }
 
-    if (isWide) {
-      drawWideLayout(
-        canvas, width, height, isTransparent, title, dateLabel, bikeLabel, brandLabel,
-        isSimulated, routePoints, primaryStats, secondaryPills
-      )
-    } else {
-      drawVerticalLayout(
-        canvas, width, height, isTransparent, title, dateLabel, bikeLabel, brandLabel,
-        isSimulated, routePoints, primaryStats, secondaryPills
-      )
+      val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
+      cleanupOldCards(dir)
+      val outFile = File(dir, "dicey-wheels-${spec.format}-${System.currentTimeMillis()}.png")
+      FileOutputStream(outFile).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+      return outFile
+    } finally {
+      bitmap.recycle()
     }
-
-    val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
-    cleanupOldCards(dir)
-    val outFile = File(dir, "dicey-wheels-${format}-${System.currentTimeMillis()}.png")
-    FileOutputStream(outFile).use { fos ->
-      bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
-    }
-    bitmap.recycle()
-    return outFile
   }
 
   private fun cleanupOldCards(dir: File) {
     val files = dir.listFiles { f -> f.name.startsWith("dicey-wheels-") && f.name.endsWith(".png") }
       ?.sortedByDescending { it.lastModified() } ?: return
     files.drop(6).forEach { runCatching { it.delete() } }
-  }
-
-  private fun parseColorSafe(hex: String?, fallback: Int): Int {
-    if (hex.isNullOrBlank() || hex == "null") return fallback
-    return runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
-  }
-
-  private fun parseRoutePoints(arr: JSONArray?): List<RoutePoint> {
-    if (arr == null) return emptyList()
-    val list = ArrayList<RoutePoint>(arr.length())
-    for (i in 0 until arr.length()) {
-      val obj = arr.optJSONObject(i) ?: continue
-      list.add(
-        RoutePoint(
-          x = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
-          y = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
-          color = parseColorSafe(obj.optString("color"), ACCENT_CYAN),
-          segment = obj.optInt("segment", 0),
-          highlight = obj.optBoolean("highlight", false)
-        )
-      )
-    }
-    return list
-  }
-
-  private fun parseStats(arr: JSONArray?): List<CardStat> {
-    if (arr == null) return emptyList()
-    val list = ArrayList<CardStat>(arr.length())
-    for (i in 0 until arr.length()) {
-      val obj = arr.optJSONObject(i) ?: continue
-      val accentStr = obj.optString("accentColor", "")
-      list.add(
-        CardStat(
-          label = obj.optString("label", ""),
-          value = obj.optString("value", "—"),
-          unit = obj.optString("unit", ""),
-          accentColor = accentStr.takeIf { it.isNotBlank() && it != "null" }?.let { parseColorSafe(it, TEXT_PRIMARY) }
-        )
-      )
-    }
-    return list
-  }
-
-  private fun drawObsidianBackground(canvas: Canvas, w: Int, h: Int, format: String) {
-    canvas.drawColor(BG_OBSIDIAN)
-
-    // Subtle radial glacial cyan glow centered behind the route area
-    val cx = if (format == "wide_16_9") w * 0.28f else w * 0.5f
-    val cy = if (format == "wide_16_9") h * 0.50f else h * 0.42f
-    val radius = max(w, h) * 0.55f
-    val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      shader = RadialGradient(
-        cx, cy, radius,
-        intArrayOf(0x2838BDF8, 0x10818CF8, 0x00080A0F),
-        floatArrayOf(0f, 0.48f, 1f),
-        Shader.TileMode.CLAMP
-      )
-    }
-    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glow)
-
-    // Ultra-subtle dark grid lines for technical map-sheet texture
-    val grid = Paint().apply {
-      color = 0x1A242B3A
-      strokeWidth = 1.5f
-    }
-    val step = if (format == "wide_16_9") 64f else 90f
-    var x = step
-    while (x < w) {
-      canvas.drawLine(x, 0f, x, h.toFloat(), grid)
-      x += step
-    }
-    var y = step
-    while (y < h) {
-      canvas.drawLine(0f, y, w.toFloat(), y, grid)
-      y += step
-    }
   }
 
   private fun drawPhotoBackground(
@@ -245,17 +116,18 @@ object RideShareCardRenderer {
       openStream()?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL) ?: ExifInterface.ORIENTATION_NORMAL
 
-    val degrees = when (orientation) {
-      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-      else -> 0f
+    val matrix = Matrix()
+    when (orientation) {
+      ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+      ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+      ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+      ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+      ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+      ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.setRotate(270f); matrix.postScale(-1f, 1f) }
+      ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+      else -> return decoded
     }
-    if (degrees == 0f) return decoded
-    val rotated = Bitmap.createBitmap(
-      decoded, 0, 0, decoded.width, decoded.height,
-      Matrix().apply { postRotate(degrees) }, true
-    )
+    val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
     if (rotated !== decoded) decoded.recycle()
     return rotated
   }
@@ -268,459 +140,537 @@ object RideShareCardRenderer {
     }
     return sampleSize
   }
+}
 
-  private fun drawPhotoScrim(canvas: Canvas, w: Int, h: Int, format: String) {
-    val paint = Paint()
-    if (format == "wide_16_9") {
-      paint.shader = LinearGradient(
-        0f, 0f, w.toFloat(), 0f,
-        intArrayOf(0x99080A0F.toInt(), 0x80080A0F.toInt(), 0xD8080A0F.toInt()),
-        floatArrayOf(0f, 0.45f, 1f),
-        Shader.TileMode.CLAMP
-      )
-    } else {
-      paint.shader = LinearGradient(
-        0f, 0f, 0f, h.toFloat(),
-        intArrayOf(0xC8080A0F.toInt(), 0x38080A0F, 0x48080A0F, 0xE6080A0F.toInt()),
-        floatArrayOf(0f, 0.25f, 0.58f, 1f),
-        Shader.TileMode.CLAMP
-      )
+/** Draws one card. [w] and [h] are layout units: 1080x1920 for a story, 1200x675 for a wide card. */
+private class CardPainter(
+  private val context: Context,
+  private val canvas: Canvas,
+  private val spec: ShareCardSpec,
+  private val w: Float,
+  private val h: Float,
+  private val sticker: Boolean
+) {
+  private val fonts = BarlowFonts(context)
+  // A sticker can land on any photo, so its quiet text has to be brighter.
+  private val labelColor = if (sticker) 0xFFE2E8F0.toInt() else 0xFFA3ADBB.toInt()
+  private val metaColor = if (sticker) 0xFFF1F5F9.toInt() else 0xFFC3CAD4.toInt()
+  private val title = spec.title.uppercase()
+  private val meta = listOf(spec.dateLabel, spec.bikeLabel).filter(String::isNotBlank).joinToString("  ·  ")
+
+  // ───────── Layouts ─────────
+
+  /** Type stays between y=220 and y=1660, clear of the Stories header and reply bar. */
+  fun story() {
+    val margin = 72f
+    val statsSize = Stats(valueSize = if (spec.stats.size > 3) 66f else 82f, columns = spec.stats.size.coerceIn(1, 4))
+    val inset = if (sticker) 0f else 36f
+    val innerW = w - margin * 2 - inset * 2
+    val profileH = if (spec.profileBars.isEmpty()) 0f else 148f
+    val plateBottom = h - 268f
+    val plateTop = plateBottom - (36f + profileH + statsSize.height() + 32f)
+
+    val lines = wrapTitle(w - margin * 2, maxSize = 132f, minSize = 104f)
+    val titleTop = plateTop - 40f - lines.height - 62f
+
+    val routeArea = RectF(150f, 350f, w - 150f, titleTop - 70f)
+    val tileCredit = if (sticker) null else drawMap(RectF(0f, 0f, w, min(h, plateTop + 150f)), routeArea)
+    if (!sticker) {
+      scrim(0f, 0f, 0f, 300f, 0.80f to 0f, 0f to 1f)
+      scrim(0f, titleTop - 190f, 0f, plateTop + 150f, 0f to 0f, 0.80f to 0.42f, 0.94f to 0.72f, 1f to 1f)
+      fill(RectF(0f, plateTop + 149f, w, h), INK)
     }
-    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+    drawRoute(routeArea, stroke = 12f)
+
+    brand(margin + 24f, 272f, 1.12f)
+    if (spec.isSimulated) badge("SAMPLE", w - margin, 248f, 24f)
+    if (tileCredit != null) attribution(tileCredit, w - margin, titleTop - 26f, 21f)
+    text(ellipsize(meta, innerW + inset * 2, 36f, fonts.medium), margin, titleTop + 34f, 36f, fonts.medium, metaColor)
+    drawTitle(lines, margin, titleTop + 62f)
+
+    if (!sticker) plate(RectF(margin, plateTop, w - margin, plateBottom), 44f)
+    var y = plateTop + 36f
+    if (profileH > 0f) {
+      profile(margin + inset, y, innerW, barHeight = 72f, labelSize = 23f)
+      y += profileH
+    }
+    statsSize.draw(margin + inset, y, innerW)
   }
 
-  private fun drawVerticalLayout(
-    canvas: Canvas,
-    w: Int,
-    h: Int,
-    isTransparent: Boolean,
-    title: String,
-    dateLabel: String,
-    bikeLabel: String,
-    brandLabel: String,
-    isSimulated: Boolean,
-    routePoints: List<RoutePoint>,
-    primaryStats: List<CardStat>,
-    secondaryPills: List<CardStat>
-  ) {
-    val padX = 76f
-    val contentW = w - padX * 2f
-
-    // Top badge row (kept below vertical safe zone ~140px)
-    var cursorY = 158f
-    var pillX = padX
-    pillX = drawBadgePill(canvas, pillX, cursorY, bikeLabel.uppercase(), ACCENT_CYAN, isTransparent, 22f)
-    if (isSimulated) {
-      drawBadgePill(canvas, pillX + 16f, cursorY, "SAMPLE", ACCENT_PURPLE, isTransparent, 22f)
+  fun wide() {
+    val margin = 56f
+    val colW = 430f
+    val routeArea = RectF(560f, 90f, w - 80f, h - 90f)
+    val tileCredit = if (sticker) null else drawMap(RectF(0f, 0f, w, h), routeArea)
+    if (!sticker) {
+      scrim(0f, 0f, w * 0.62f, 0f, 0.95f to 0f, 0.88f to 0.5f, 0.45f to 0.76f, 0f to 1f)
+      scrim(0f, h - 130f, 0f, h, 0f to 0f, 0.45f to 1f)
     }
+    drawRoute(routeArea, stroke = 8f)
+    brand(margin + 18f, 74f, 0.82f)
+    if (spec.isSimulated) badge("SAMPLE", w - margin, 54f, 18f)
+    if (tileCredit != null) attribution(tileCredit, w - 24f, h - 22f, 16f)
 
-    // Ride title
-    cursorY += 102f
-    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = TEXT_PRIMARY
-      textSize = 62f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      if (isTransparent) setShadowLayer(12f, 0f, 4f, 0xCC000000.toInt())
+    val lines = wrapTitle(colW + 60f, maxSize = 76f, minSize = 60f)
+    val stats = Stats(valueSize = 50f, columns = 2)
+    val profileH = if (spec.profileBars.isEmpty()) 0f else 92f
+    var y = h - 48f - stats.height() - profileH - 24f - lines.height - 36f
+    text(ellipsize(meta, colW + 60f, 23f, fonts.medium), margin, y + 20f, 23f, fonts.medium, metaColor)
+    y += 36f
+    drawTitle(lines, margin, y)
+    y += lines.height + 24f
+    if (profileH > 0f) {
+      profile(margin, y, colW, barHeight = 42f, labelSize = 15f)
+      y += profileH
     }
-    val clippedTitle = TextUtils.ellipsize(title, titlePaint, contentW, TextUtils.TruncateAt.END).toString()
-    canvas.drawText(clippedTitle, padX, cursorY, titlePaint)
-
-    // Date subtitle
-    cursorY += 48f
-    val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isTransparent) 0xFFE2E8F0.toInt() else TEXT_SECONDARY
-      textSize = 30f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-      if (isTransparent) setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
-    }
-    canvas.drawText(dateLabel, padX, cursorY, datePaint)
-
-    // Center hero route box
-    val routeRect = RectF(padX, 370f, w - padX, 1140f)
-    drawRouteHero(canvas, routeRect, routePoints, isTransparent, strokeScale = 1.0f)
-
-    // Bottom stats container (kept above vertical bottom safe zone ~180px from bottom)
-    val cardTop = 1190f
-    val cardBottom = 1715f
-    val cardRect = RectF(padX, cardTop, w - padX, cardBottom)
-    if (!isTransparent) {
-      val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SURFACE_CARD }
-      val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = BORDER_SUBTLE
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-      }
-      canvas.drawRoundRect(cardRect, 36f, 36f, cardPaint)
-      canvas.drawRoundRect(cardRect, 36f, 36f, borderPaint)
-    }
-
-    // Primary 2x2 stat grid
-    val innerPadX = if (isTransparent) 0f else 48f
-    val innerTop = cardTop + (if (isTransparent) 20f else 48f)
-    val gridW = cardRect.width() - innerPadX * 2f
-    val colW = gridW / 2f
-    val rowH = 166f
-    primaryStats.take(4).forEachIndexed { idx, stat ->
-      val col = idx % 2
-      val row = idx / 2
-      val x = cardRect.left + innerPadX + col * colW
-      val y = innerTop + row * rowH
-      drawStatCell(canvas, x, y, colW - 20f, stat, valueSize = 72f, labelSize = 23f, isTransparent = isTransparent)
-    }
-
-    // Divider + secondary pills row
-    if (secondaryPills.isNotEmpty()) {
-      val pillRowY = innerTop + rowH * (if (primaryStats.size > 2) 2 else 1) + 18f
-      if (!isTransparent) {
-        val divPaint = Paint().apply {
-          color = BORDER_SUBTLE
-          strokeWidth = 1.5f
-        }
-        canvas.drawLine(cardRect.left + innerPadX, pillRowY - 20f, cardRect.right - innerPadX, pillRowY - 20f, divPaint)
-      }
-      drawSecondaryRow(canvas, cardRect.left + innerPadX, pillRowY + 12f, gridW, secondaryPills, fontSize = 26f, isTransparent = isTransparent)
-    }
-
-    // Footer brand mark
-    drawBrandFooter(canvas, padX, 1796f, brandLabel, isTransparent, scale = 1.0f)
+    stats.draw(margin, y, colW)
   }
 
-  private fun drawWideLayout(
-    canvas: Canvas,
-    w: Int,
-    h: Int,
-    isTransparent: Boolean,
-    title: String,
-    dateLabel: String,
-    bikeLabel: String,
-    brandLabel: String,
-    isSimulated: Boolean,
-    routePoints: List<RoutePoint>,
-    primaryStats: List<CardStat>,
-    secondaryPills: List<CardStat>
-  ) {
-    val pad = 48f
-    val leftBox = RectF(pad, pad, w * 0.48f, h - pad)
-    if (!isTransparent) {
-      val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB811141C.toInt() }
-      val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = BORDER_SUBTLE
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f
-      }
-      canvas.drawRoundRect(leftBox, 28f, 28f, panelPaint)
-      canvas.drawRoundRect(leftBox, 28f, 28f, borderPaint)
+  fun storyPhoto() {
+    scrim(0f, 0f, 0f, h * 0.5f, 0.72f to 0f, 0.12f to 0.6f, 0f to 1f)
+    scrim(0f, h * 0.36f, 0f, h, 0f to 0f, 0.74f to 0.62f, 0.94f to 1f)
+    brand(96f, 272f, 1.12f)
+    if (spec.isSimulated) badge("SAMPLE", w - 72f, 248f, 24f)
+
+    val inset = 44f
+    val stats = Stats(valueSize = if (spec.stats.size > 3) 62f else 76f, columns = spec.stats.size.coerceIn(1, 4))
+    val mapH = if (spec.routePoints.size >= 2) 430f else 0f
+    val profileH = if (spec.profileBars.isEmpty()) 0f else 142f
+    val card = RectF(66f, 0f, w - 66f, h - 268f)
+    card.top = card.bottom - (mapH + 168f + profileH + stats.height() + 32f)
+    val innerW = card.width() - inset * 2
+    val mapArea = RectF(card.left, card.top, card.right, card.top + mapH)
+    glass(card, 54f) { mapCard(mapArea, stroke = 9f, attributionSize = 19f) }
+
+    var y = card.top + mapH
+    text(ellipsize(title, innerW, 68f, fonts.semibold), card.left + inset, y + 82f, 68f, fonts.semibold)
+    text(ellipsize(meta, innerW, 34f, fonts.regular), card.left + inset, y + 132f, 34f, fonts.regular, metaColor)
+    y += 168f
+    if (profileH > 0f) {
+      profile(card.left + inset, y, innerW, barHeight = 64f, labelSize = 22f)
+      y += profileH
     }
-    val insetRoute = RectF(leftBox.left + 32f, leftBox.top + 32f, leftBox.right - 32f, leftBox.bottom - 32f)
-    drawRouteHero(canvas, insetRoute, routePoints, isTransparent, strokeScale = 0.82f)
-
-    // Right column: metadata + stats + footer
-    val rx = w * 0.525f
-    val rw = w - rx - pad
-
-    var cy = pad + 8f
-    val nextX = drawBadgePill(canvas, rx, cy, bikeLabel.uppercase(), ACCENT_CYAN, isTransparent, 17f)
-    if (isSimulated) {
-      drawBadgePill(canvas, nextX + 12f, cy, "SAMPLE", ACCENT_PURPLE, isTransparent, 17f)
-    }
-
-    cy += 76f
-    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = TEXT_PRIMARY
-      textSize = 44f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      if (isTransparent) setShadowLayer(10f, 0f, 3f, 0xCC000000.toInt())
-    }
-    val clippedTitle = TextUtils.ellipsize(title, titlePaint, rw, TextUtils.TruncateAt.END).toString()
-    canvas.drawText(clippedTitle, rx, cy, titlePaint)
-
-    cy += 34f
-    val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isTransparent) 0xFFE2E8F0.toInt() else TEXT_SECONDARY
-      textSize = 21f
-      if (isTransparent) setShadowLayer(6f, 0f, 2f, 0xCC000000.toInt())
-    }
-    canvas.drawText(dateLabel, rx, cy, datePaint)
-
-    // 2x2 Primary Stats
-    val gridTop = cy + 44f
-    val colW = rw / 2f
-    val rowH = 124f
-    primaryStats.take(4).forEachIndexed { idx, stat ->
-      val col = idx % 2
-      val row = idx / 2
-      drawStatCell(
-        canvas,
-        rx + col * colW,
-        gridTop + row * rowH,
-        colW - 12f,
-        stat,
-        valueSize = 52f,
-        labelSize = 17f,
-        isTransparent = isTransparent
-      )
-    }
-
-    // Secondary pills
-    if (secondaryPills.isNotEmpty()) {
-      val pillY = gridTop + rowH * (if (primaryStats.size > 2) 2 else 1) + 12f
-      drawSecondaryRow(canvas, rx, pillY, rw, secondaryPills, fontSize = 19f, isTransparent = isTransparent)
-    }
-
-    // Brand footer aligned bottom right/left of right column
-    drawBrandFooter(canvas, rx, h - pad - 8f, brandLabel, isTransparent, scale = 0.78f)
+    stats.draw(card.left + inset, y, innerW)
   }
 
-  private fun drawRouteHero(
-    canvas: Canvas,
-    bounds: RectF,
-    points: List<RoutePoint>,
-    isTransparent: Boolean,
-    strokeScale: Float
-  ) {
+  fun widePhoto() {
+    scrim(0f, 0f, 0f, h * 0.45f, 0.6f to 0f, 0f to 1f)
+    scrim(0f, h * 0.34f, 0f, h, 0f to 0f, 0.55f to 0.45f, 0.9f to 1f)
+    val margin = 56f
+    brand(margin + 18f, 74f, 0.82f)
+    if (spec.isSimulated) badge("SAMPLE", 620f, 54f, 18f)
+
+    val card = RectF(w - 500f, 48f, w - 48f, h - 48f)
+    val stats = Stats(valueSize = 44f, columns = 2)
+    val statsTop = card.bottom - stats.height() - 20f
+    val hasRoute = spec.routePoints.size >= 2
+    if (!hasRoute) card.top = statsTop - 28f
+    glass(card, 36f) {
+      if (hasRoute) mapCard(RectF(card.left, card.top, card.right, statsTop - 22f), stroke = 7f, attributionSize = 14f)
+    }
+    stats.draw(card.left + 32f, statsTop, card.width() - 64f)
+
+    val colW = card.left - margin - 48f
+    val lines = wrapTitle(colW, maxSize = 76f, minSize = 58f)
+    val profileH = if (spec.profileBars.isEmpty()) 0f else 100f
+    val y = h - 52f - profileH - lines.height
+    text(ellipsize(meta, colW, 25f, fonts.medium), margin, y - 16f, 25f, fonts.medium, 0xFFD3D9E1.toInt())
+    drawTitle(lines, margin, y)
+    if (profileH > 0f) profile(margin, y + lines.height + 24f, colW, barHeight = 46f, labelSize = 16f)
+  }
+
+  // ───────── Map and route ─────────
+
+  /** Fills [area] with street tiles, or invented terrain when offline. Returns attribution when real tiles drew. */
+  private fun drawMap(area: RectF, routeArea: RectF): String? {
+    canvas.save()
+    canvas.clipRect(area)
+    try {
+      val view = geoViewport(routeArea)
+      val plan = view?.let {
+        MapTileMath.plan(it, area.left.toDouble(), area.top.toDouble(), area.right.toDouble(), area.bottom.toDouble())
+      }
+      val credit = if (view != null && plan != null) MapTileFetcher(context).draw(canvas, view, plan) else null
+      if (credit != null) {
+        // Settles the tiles into the obsidian palette.
+        fill(area, 0x3A060B14)
+      } else {
+        canvas.translate(area.left, area.top)
+        TopoBackdrop.draw(canvas, area.width(), area.height(), spec.title.hashCode())
+      }
+      return credit
+    } finally {
+      canvas.restore()
+    }
+  }
+
+  private fun geoViewport(target: RectF): MapViewport? {
+    if (!spec.hasGeoRoute) return null
+    val lats = DoubleArray(spec.routePoints.size) { spec.routePoints[it].lat!! }
+    val raw = DoubleArray(spec.routePoints.size) { spec.routePoints[it].lon!! }
+    val lons = MapTileMath.unwrapLongitudes(raw)
+    val route = MapTileMath.boundsOf(lats, lons) ?: return null
+    // Bounds from the spec describe the unwrapped world, so they no longer apply across the antimeridian.
+    val bounds = spec.mapBounds?.takeIf { lons === raw }?.union(route) ?: route
+    return MapTileMath.fit(
+      bounds, target.left.toDouble(), target.top.toDouble(), target.right.toDouble(), target.bottom.toDouble()
+    )
+  }
+
+  /** Route positions inside [area]: on the map when placed, otherwise from the normalised x/y square. */
+  private fun project(area: RectF): List<Pair<Float, Float>> {
+    val view = geoViewport(area)
+    if (view != null) {
+      val lons = MapTileMath.unwrapLongitudes(DoubleArray(spec.routePoints.size) { spec.routePoints[it].lon!! })
+      return spec.routePoints.mapIndexed { i, p -> view.x(lons[i]).toFloat() to view.y(p.lat!!).toFloat() }
+    }
+    val size = min(area.width(), area.height())
+    val left = area.centerX() - size / 2f
+    val top = area.centerY() - size / 2f
+    return spec.routePoints.map { left + it.x * size to top + it.y * size }
+  }
+
+  private fun drawRoute(area: RectF, stroke: Float) {
+    val points = spec.routePoints
     if (points.size < 2) {
-      val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = TEXT_MUTED
-        textSize = 28f * strokeScale
-        textAlign = Paint.Align.CENTER
-      }
-      canvas.drawText("TELEMETRY RIDE", bounds.centerX(), bounds.centerY(), paint)
+      if (!sticker) text("TELEMETRY RIDE", area.centerX(), area.centerY(), stroke * 2.6f, fonts.medium, labelColor,
+        align = Paint.Align.CENTER, spacing = 0.14f)
       return
     }
-
-    val pad = 34f * strokeScale
-    val boxSize = min(bounds.width() - pad * 2f, bounds.height() - pad * 2f)
-    val left = bounds.centerX() - boxSize / 2f
-    val top = bounds.centerY() - boxSize / 2f
-
-    fun sx(p: RoutePoint) = left + p.x * boxSize
-    fun sy(p: RoutePoint) = top + p.y * boxSize
-
-    // Build whole-route path respecting segmentIndex breaks for glow & casing passes
-    val fullPath = Path()
+    val at = project(area)
+    val whole = Path()
     for (i in points.indices) {
-      val px = sx(points[i])
-      val py = sy(points[i])
-      if (i == 0 || points[i].segment != points[i - 1].segment) {
-        fullPath.moveTo(px, py)
-      } else {
-        fullPath.lineTo(px, py)
-      }
+      if (i == 0 || points[i].segment != points[i - 1].segment) whole.moveTo(at[i].first, at[i].second)
+      else whole.lineTo(at[i].first, at[i].second)
     }
-
-    // Ambient glow pass
-    val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      style = Paint.Style.STROKE
-      strokeCap = Paint.Cap.ROUND
-      strokeJoin = Paint.Join.ROUND
-      strokeWidth = 28f * strokeScale
-      color = 0x3038BDF8
-    }
-    canvas.drawPath(fullPath, glowPaint)
-
-    // Dark outer casing for maximum contrast over photos or transparent backdrops
-    val casingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      style = Paint.Style.STROKE
-      strokeCap = Paint.Cap.ROUND
-      strokeJoin = Paint.Join.ROUND
-      strokeWidth = 17f * strokeScale
-      color = if (isTransparent) 0xB8080A0F.toInt() else 0xDC080A0F.toInt()
-    }
-    canvas.drawPath(fullPath, casingPaint)
-
-    // Colored speed-heatmap / cyan / white segments
-    val segPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      style = Paint.Style.STROKE
-      strokeCap = Paint.Cap.ROUND
-      strokeJoin = Paint.Join.ROUND
-      strokeWidth = 10.5f * strokeScale
-    }
+    // Neighbouring steps of one colour become a single stroke.
+    val runs = ArrayList<Pair<Int, Path>>()
     for (i in 1 until points.size) {
-      val a = points[i - 1]
-      val b = points[i]
-      if (a.segment != b.segment) continue
-      segPaint.color = b.color
-      canvas.drawLine(sx(a), sy(a), sx(b), sy(b), segPaint)
-    }
-
-    // Highlight dots
-    val dotStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      style = Paint.Style.STROKE
-      strokeWidth = 3.5f * strokeScale
-      color = BG_OBSIDIAN
-    }
-    val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    for (p in points) {
-      if (!p.highlight) continue
-      val px = sx(p)
-      val py = sy(p)
-      dotFill.color = ACCENT_GOLD
-      canvas.drawCircle(px, py, 9f * strokeScale, dotFill)
-      canvas.drawCircle(px, py, 9f * strokeScale, dotStroke)
-    }
-
-    // Start (green) & finish (cyan) markers
-    val start = points.first()
-    val end = points.last()
-    dotFill.color = ACCENT_GREEN
-    canvas.drawCircle(sx(start), sy(start), 11f * strokeScale, dotFill)
-    canvas.drawCircle(sx(start), sy(start), 11f * strokeScale, dotStroke)
-
-    dotFill.color = ACCENT_CYAN
-    canvas.drawCircle(sx(end), sy(end), 12.5f * strokeScale, dotFill)
-    canvas.drawCircle(sx(end), sy(end), 12.5f * strokeScale, dotStroke)
-  }
-
-  private fun drawBadgePill(
-    canvas: Canvas,
-    x: Float,
-    topY: Float,
-    text: String,
-    accent: Int,
-    isTransparent: Boolean,
-    textSizePx: Float
-  ): Float {
-    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = accent
-      textSize = textSizePx
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      letterSpacing = 0.08f
-    }
-    val bounds = Rect()
-    tp.getTextBounds(text, 0, text.length, bounds)
-    val padH = textSizePx * 0.9f
-    val pillH = textSizePx * 2.15f
-    val pillW = bounds.width() + padH * 2f
-    val rect = RectF(x, topY, x + pillW, topY + pillH)
-
-    val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isTransparent) 0xB8080A0F.toInt() else SURFACE_PILL
-    }
-    val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = (accent and 0x00FFFFFF) or 0x77000000
-      style = Paint.Style.STROKE
-      strokeWidth = 2f
-    }
-    canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, bg)
-    canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, stroke)
-
-    val textY = rect.centerY() - (tp.descent() + tp.ascent()) / 2f
-    canvas.drawText(text, x + padH, textY, tp)
-    return x + pillW
-  }
-
-  private fun drawStatCell(
-    canvas: Canvas,
-    x: Float,
-    topY: Float,
-    maxWidth: Float,
-    stat: CardStat,
-    valueSize: Float,
-    labelSize: Float,
-    isTransparent: Boolean
-  ) {
-    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isTransparent) 0xFFCBD5E1.toInt() else TEXT_MUTED
-      textSize = labelSize
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      letterSpacing = 0.09f
-      if (isTransparent) setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
-    }
-    canvas.drawText(stat.label, x, topY + labelSize, labelPaint)
-
-    val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = stat.accentColor ?: TEXT_PRIMARY
-      textSize = valueSize
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      fontFeatureSettings = "tnum"
-      if (isTransparent) setShadowLayer(12f, 0f, 4f, 0xDD000000.toInt())
-    }
-    val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isTransparent) 0xFFE2E8F0.toInt() else TEXT_SECONDARY
-      textSize = valueSize * 0.38f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      if (isTransparent) setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
-    }
-
-    val unitWidth = if (stat.unit.isNotBlank()) unitPaint.measureText(" ${stat.unit}") else 0f
-    var currentSize = valueSize
-    while (valPaint.measureText(stat.value) + unitWidth > maxWidth && currentSize > valueSize * 0.62f) {
-      currentSize -= 3f
-      valPaint.textSize = currentSize
-    }
-
-    val baseY = topY + labelSize + currentSize + 14f
-    canvas.drawText(stat.value, x, baseY, valPaint)
-    if (stat.unit.isNotBlank()) {
-      canvas.drawText(" ${stat.unit}", x + valPaint.measureText(stat.value), baseY - 2f, unitPaint)
-    }
-  }
-
-  private fun drawSecondaryRow(
-    canvas: Canvas,
-    startX: Float,
-    topY: Float,
-    maxWidth: Float,
-    pills: List<CardStat>,
-    fontSize: Float,
-    isTransparent: Boolean
-  ) {
-    var cx = startX
-    val gap = fontSize * 0.9f
-    for (pill in pills) {
-      val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isTransparent) 0xFFCBD5E1.toInt() else TEXT_MUTED
-        textSize = fontSize * 0.72f
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        letterSpacing = 0.06f
-        if (isTransparent) setShadowLayer(6f, 0f, 2f, 0xCC000000.toInt())
+      if (points[i].segment != points[i - 1].segment) continue
+      val joins = i > 1 && points[i - 1].segment == points[i - 2].segment && points[i].color == points[i - 1].color
+      if (!joins || runs.isEmpty()) {
+        runs.add(points[i].color to Path().apply { moveTo(at[i - 1].first, at[i - 1].second) })
       }
-      val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = pill.accentColor ?: TEXT_PRIMARY
-        textSize = fontSize
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        fontFeatureSettings = "tnum"
-        if (isTransparent) setShadowLayer(8f, 0f, 3f, 0xCC000000.toInt())
-      }
-      val valueText = if (pill.unit.isNotBlank()) "${pill.value} ${pill.unit}" else pill.value
-      val blockW = max(labelPaint.measureText(pill.label), valPaint.measureText(valueText))
-      if (cx > startX && cx + blockW > startX + maxWidth) break
-      canvas.drawText(pill.label, cx, topY + fontSize * 0.72f, labelPaint)
-      canvas.drawText(valueText, cx, topY + fontSize * 1.95f, valPaint)
-      cx += blockW + gap * 1.6f
+      runs.last().second.lineTo(at[i].first, at[i].second)
     }
-  }
 
-  private fun drawBrandFooter(
-    canvas: Canvas,
-    x: Float,
-    baselineY: Float,
-    brandLabel: String,
-    isTransparent: Boolean,
-    scale: Float
-  ) {
-    // Minimal tachometer arc emblem matching the Obsidian Ice icon
-    val r = 17f * scale
-    val cx = x + r
-    val cy = baselineY - r * 0.55f
-    val arcRect = RectF(cx - r, cy - r, cx + r, cy + r)
-    val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       style = Paint.Style.STROKE
-      strokeWidth = 4.5f * scale
       strokeCap = Paint.Cap.ROUND
-      color = ACCENT_CYAN
+      strokeJoin = Paint.Join.ROUND
     }
-    canvas.drawArc(arcRect, 145f, 185f, false, arcPaint)
-    arcPaint.color = ACCENT_RED
-    canvas.drawArc(arcRect, 342f, 48f, false, arcPaint)
+    if (sticker) {
+      line.color = 0x99000000.toInt()
+      line.strokeWidth = stroke * 2.1f
+      line.maskFilter = BlurMaskFilter(stroke * 1.1f, BlurMaskFilter.Blur.NORMAL)
+      canvas.save()
+      canvas.translate(0f, stroke * 0.5f)
+      canvas.drawPath(whole, line)
+      canvas.restore()
+    }
+    // The glow sits in its own layer so overlapping runs do not bead where they meet.
+    canvas.saveLayerAlpha(null, if (sticker) 70 else 105)
+    line.maskFilter = BlurMaskFilter(stroke * 1.9f, BlurMaskFilter.Blur.NORMAL)
+    line.strokeWidth = stroke * 2.8f
+    for ((color, path) in runs) {
+      line.color = color
+      canvas.drawPath(path, line)
+    }
+    canvas.restore()
+    line.maskFilter = null
+    line.color = CarbonChrono.withAlpha(CarbonChrono.CASING, 0.9f)
+    line.strokeWidth = stroke * 1.9f
+    canvas.drawPath(whole, line)
+    line.strokeWidth = stroke
+    for ((color, path) in runs) {
+      line.color = color
+      canvas.drawPath(path, line)
+    }
+    drawMarkers(at, stroke)
+  }
 
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isTransparent) 0xFFE2E8F0.toInt() else TEXT_SECONDARY
-      textSize = 25f * scale
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-      letterSpacing = 0.16f
-      if (isTransparent) setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
+  private fun drawMarkers(at: List<Pair<Float, Float>>, stroke: Float) {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val r = stroke * 1.25f
+    spec.routePoints.forEachIndexed { i, point ->
+      if (!point.highlight) return@forEachIndexed
+      val (x, y) = at[i]
+      paint.color = CarbonChrono.withAlpha(CarbonChrono.GOLD, 0.45f)
+      paint.maskFilter = BlurMaskFilter(r, BlurMaskFilter.Blur.NORMAL)
+      canvas.drawCircle(x, y, r * 2f, paint)
+      paint.maskFilter = null
+      paint.color = CarbonChrono.GOLD
+      canvas.drawCircle(x, y, r * 1.6f, paint)
+      paint.color = 0xFF14100A.toInt()
+      canvas.drawCircle(x, y, r * 1.38f, paint)
+      paint.color = CarbonChrono.GOLD_BRIGHT
+      canvas.drawPath(CarbonChrono.starPath(x, y + r * 0.06f, r), paint)
     }
-    canvas.drawText(brandLabel, x + r * 2f + 16f * scale, baselineY, textPaint)
+
+    var (ax, ay) = at.first()
+    var (bx, by) = at.last()
+    // A loop starts and ends in one place, so nudge the two markers apart.
+    if (hypot(ax - bx, ay - by) < r * 2.4f) {
+      ax -= r * 1.25f; bx += r * 1.25f
+    }
+    paint.color = CarbonChrono.CASING
+    canvas.drawCircle(ax, ay, r * 1.3f, paint)
+    paint.color = CarbonChrono.EMERALD
+    canvas.drawCircle(ax, ay, r * 1.1f, paint)
+    paint.color = 0xFF07120E.toInt()
+    canvas.drawCircle(ax, ay, r * 0.62f, paint)
+
+    paint.color = CarbonChrono.CASING
+    canvas.drawCircle(bx, by, r * 1.4f, paint)
+    paint.color = CarbonChrono.WHITE
+    canvas.drawCircle(bx, by, r * 1.18f, paint)
+    canvas.save()
+    canvas.clipPath(Path().apply { addCircle(bx, by, r * 0.92f, Path.Direction.CW) })
+    paint.color = 0xFF0A0D12.toInt()
+    val cell = r * 0.5f
+    for (row in -2..1) for (col in -2..1) {
+      if ((row + col) and 1 == 0) {
+        canvas.drawRect(bx + col * cell, by + row * cell, bx + (col + 1) * cell, by + (row + 1) * cell, paint)
+      }
+    }
+    canvas.restore()
+  }
+
+  private fun mapCard(area: RectF, stroke: Float, attributionSize: Float) {
+    if (area.height() <= 0f) return
+    val pad = stroke * 6f
+    val routeArea = RectF(area.left + pad, area.top + pad, area.right - pad, area.bottom - pad)
+    val credit = drawMap(area, routeArea)
+    drawRoute(routeArea, stroke)
+    scrim(0f, area.bottom - 60f, 0f, area.bottom, 0f to 0f, 0.9f to 1f, x0 = area.left, x1 = area.right)
+    if (credit != null) attribution(credit, area.right - stroke * 2.2f, area.top + attributionSize * 1.9f, attributionSize)
+  }
+
+  /** Tile providers require a readable credit on every image that shows their map. */
+  private fun attribution(credit: String, right: Float, baseline: Float, size: Float) {
+    text(credit, right, baseline, size, fonts.medium, labelColor,
+      align = Paint.Align.RIGHT, halo = true)
+  }
+
+  // ───────── Surfaces ─────────
+
+  private fun fill(rect: RectF, color: Int) = canvas.drawRect(rect, Paint().apply { this.color = color })
+
+  /** A gradient of ink from ([x], [y]) to ([toX], [toY]), given as alpha-to-position stops. */
+  private fun scrim(
+    x: Float, y: Float, toX: Float, toY: Float, vararg stops: Pair<Float, Float>, x0: Float = 0f, x1: Float = w
+  ) {
+    val paint = Paint(Paint.DITHER_FLAG)
+    paint.shader = LinearGradient(
+      x, y, toX, toY,
+      IntArray(stops.size) { CarbonChrono.withAlpha(INK, stops[it].first) },
+      FloatArray(stops.size) { stops[it].second },
+      Shader.TileMode.CLAMP
+    )
+    if (toY > y) canvas.drawRect(x0, y, x1, toY, paint) else canvas.drawRect(x, 0f, toX, h, paint)
+  }
+
+  private fun plate(rect: RectF, radius: Float) {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = CarbonChrono.withAlpha(CarbonChrono.OBSIDIAN, 0.84f)
+    canvas.drawRoundRect(rect, radius, radius, paint)
+    rim(rect, radius)
+  }
+
+  private fun rim(rect: RectF, radius: Float) {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 2f
+    paint.color = CarbonChrono.withAlpha(CarbonChrono.WHITE, 0.14f)
+    val edge = RectF(rect).apply { inset(1f, 1f) }
+    canvas.drawRoundRect(edge, radius - 1f, radius - 1f, paint)
+  }
+
+  private fun glass(rect: RectF, radius: Float, content: () -> Unit) {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = 0x80000000.toInt()
+    paint.maskFilter = BlurMaskFilter(40f, BlurMaskFilter.Blur.NORMAL)
+    canvas.drawRoundRect(RectF(rect).apply { offset(0f, 18f) }, radius, radius, paint)
+    paint.maskFilter = null
+    canvas.save()
+    canvas.clipPath(Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) })
+    fill(rect, CarbonChrono.withAlpha(CarbonChrono.OBSIDIAN, 0.86f))
+    content()
+    canvas.restore()
+    rim(rect, radius)
+  }
+
+  // ───────── Type ─────────
+
+  private fun textPaint(size: Float, face: Typeface, color: Int = CarbonChrono.WHITE, spacing: Float = 0f) =
+    TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+      textSize = size
+      typeface = face
+      this.color = color
+      letterSpacing = spacing
+      fontFeatureSettings = "tnum"
+    }
+
+  private fun text(
+    value: String, x: Float, baseline: Float, size: Float, face: Typeface, color: Int = CarbonChrono.WHITE,
+    align: Paint.Align = Paint.Align.LEFT, spacing: Float = 0f, halo: Boolean = sticker
+  ) {
+    val paint = textPaint(size, face, color, spacing)
+    paint.textAlign = align
+    if (halo) paint.setShadowLayer(size * 0.16f + 3f, 0f, size * 0.05f, 0xD9000000.toInt())
+    canvas.drawText(value, x, baseline, paint)
+  }
+
+  private fun ellipsize(value: String, width: Float, size: Float, face: Typeface): String =
+    TextUtils.ellipsize(value, textPaint(size, face), width, TextUtils.TruncateAt.END).toString()
+
+  private class TitleLines(val lines: List<String>, val size: Float) {
+    val leading: Float get() = size * 0.94f
+    val height: Float get() = leading * lines.size
+  }
+
+  /** One line when it fits at [minSize] or larger, otherwise two balanced lines. */
+  private fun wrapTitle(width: Float, maxSize: Float, minSize: Float): TitleLines {
+    fun measure(value: String, size: Float) = textPaint(size, fonts.semibold, spacing = TITLE_SPACING).measureText(value)
+    val single = min(maxSize, maxSize * width / measure(title, maxSize))
+    if (single >= minSize) return TitleLines(listOf(title), single)
+    val words = title.split(' ').filter(String::isNotEmpty)
+    val split = (1 until words.size).minByOrNull { i ->
+      max(measure(words.take(i).joinToString(" "), minSize), measure(words.drop(i).joinToString(" "), minSize))
+    }
+    val paint = textPaint(minSize * 0.72f, fonts.semibold, spacing = TITLE_SPACING)
+    if (split != null) {
+      val lines = listOf(words.take(split).joinToString(" "), words.drop(split).joinToString(" "))
+      val size = min(maxSize * 0.86f, lines.minOf { maxSize * width / measure(it, maxSize) })
+      if (size >= paint.textSize) return TitleLines(lines, size)
+    }
+    // Too long even for two small lines: fill the first, then cut the second short.
+    val first = (words.size - 1 downTo 1).map { words.take(it).joinToString(" ") }
+      .firstOrNull { paint.measureText(it) <= width }
+    val rest = if (first == null) title else words.drop(first.count { it == ' ' } + 1).joinToString(" ")
+    val cut = TextUtils.ellipsize(rest, paint, width, TextUtils.TruncateAt.END).toString()
+    return TitleLines(listOfNotNull(first, cut), paint.textSize)
+  }
+
+  private fun drawTitle(title: TitleLines, x: Float, top: Float) {
+    title.lines.forEachIndexed { i, line ->
+      text(line, x, top + title.size * 0.80f + title.leading * i, title.size, fonts.semibold, spacing = TITLE_SPACING)
+    }
+  }
+
+  /** Tachometer mark and wordmark. [x] is the centre of the dial. */
+  private fun brand(x: Float, y: Float, scale: Float) {
+    val r = 21f * scale
+    val dial = RectF(x - r, y - r, x + r, y + r)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeCap = Paint.Cap.ROUND
+      strokeWidth = 5.4f * scale
+      if (sticker) setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
+    }
+    paint.color = CarbonChrono.withAlpha(CarbonChrono.WHITE, 0.38f)
+    canvas.drawArc(dial, 140f, 260f, false, paint)
+    paint.color = CarbonChrono.EMERALD
+    canvas.drawArc(dial, 140f, 155f, false, paint)
+    paint.color = CarbonChrono.WHITE
+    paint.strokeWidth = 4.6f * scale
+    canvas.drawLine(x, y, x + 10f * scale, y - 13.6f * scale, paint)
+    paint.style = Paint.Style.FILL
+    canvas.drawCircle(x, y, 4.6f * scale, paint)
+    text(spec.brandLabel, x + 40f * scale, y + 11f * scale, 31f * scale, fonts.semibold, spacing = 0.17f)
+  }
+
+  private fun badge(label: String, right: Float, top: Float, size: Float) {
+    val width = textPaint(size, fonts.semibold, spacing = 0.1f).measureText(label) + size * 1.5f
+    val rect = RectF(right - width, top, right, top + size * 1.9f)
+    val radius = rect.height() / 2f
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = CarbonChrono.withAlpha(CarbonChrono.OBSIDIAN, 0.84f)
+    canvas.drawRoundRect(rect, radius, radius, paint)
+    rim(rect, radius)
+    text(label, rect.centerX(), rect.centerY() + size * 0.35f, size, fonts.semibold, metaColor,
+      align = Paint.Align.CENTER, spacing = 0.1f)
+  }
+
+  private fun profile(x: Float, top: Float, width: Float, barHeight: Float, labelSize: Float) {
+    val label = spec.profileLabel
+    val barsTop = if (label == null) top else top + labelSize * 1.5f
+    if (label != null) {
+      text(ellipsize(label, width, labelSize, fonts.medium), x, top + labelSize * 0.8f, labelSize, fonts.medium,
+        labelColor, spacing = 0.08f)
+    }
+    val bars = spec.profileBars
+    val pitch = width / bars.size
+    val barW = min(pitch * 0.56f, barHeight * 0.5f)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    if (sticker) paint.setShadowLayer(6f, 0f, 2f, 0xB3000000.toInt())
+    bars.forEachIndexed { i, bar ->
+      val tall = barHeight * (0.1f + 0.9f * bar.norm)
+      val left = x + i * pitch
+      paint.color = bar.color
+      canvas.drawRoundRect(
+        RectF(left, barsTop + barHeight - tall, left + barW, barsTop + barHeight), barW * 0.36f, barW * 0.36f, paint
+      )
+    }
+  }
+
+  /** Up to four headline numbers, with the quieter secondary readings beneath them. */
+  private inner class Stats(private val valueSize: Float, private val columns: Int) {
+    private val labelSize = valueSize * 0.34f
+    private val rowH = valueSize * 1.72f
+    private val shown = spec.stats.take(4)
+    private val rows = (shown.size + columns - 1) / columns
+    private val extras = spec.secondaryPills.take(4)
+    private val extraSize = valueSize * 0.5f
+
+    fun height(): Float = rows * rowH + if (extras.isEmpty()) 0f else valueSize * 0.3f + extraSize * 1.45f
+
+    fun draw(x: Float, top: Float, width: Float) {
+      val colW = width / columns
+      shown.forEachIndexed { i, stat ->
+        cell(stat, x + (i % columns) * colW, top + (i / columns) * rowH, colW - valueSize * 0.28f)
+      }
+      if (extras.isEmpty()) return
+      val lineY = top + rows * rowH + valueSize * 0.04f
+      if (!sticker) fill(RectF(x, lineY, x + width, lineY + 1.6f), CarbonChrono.withAlpha(CarbonChrono.WHITE, 0.1f))
+      extras(x, lineY + valueSize * 0.26f + extraSize * 0.9f, width)
+    }
+
+    private fun cell(stat: CardStat, x: Float, top: Float, width: Float) {
+      val unit = if (stat.unit.isBlank()) "" else " ${stat.unit}"
+      fun span(size: Float) = textPaint(size, fonts.semibold).measureText(stat.value) +
+        textPaint(size * 0.46f, fonts.medium).measureText(unit)
+      val size = min(valueSize, valueSize * width / span(valueSize)).coerceAtLeast(valueSize * 0.5f)
+      val baseline = top + valueSize * 0.8f
+      text(stat.value, x, baseline, size, fonts.semibold, stat.accentColor ?: CarbonChrono.WHITE)
+      if (unit.isNotEmpty()) {
+        text(unit, x + textPaint(size, fonts.semibold).measureText(stat.value), baseline, size * 0.46f, fonts.medium, metaColor)
+      }
+      text(ellipsize(stat.label, width, labelSize, fonts.medium), x, baseline + labelSize * 1.45f, labelSize,
+        fonts.medium, labelColor, spacing = 0.05f)
+    }
+
+    /** Shrinks the whole row when it runs long, so no reading the rider asked for goes missing. */
+    private fun extras(x: Float, baseline: Float, width: Float) {
+      fun valueOf(stat: CardStat) = if (stat.unit.isBlank()) stat.value else "${stat.value} ${stat.unit}"
+      fun labelW(stat: CardStat, size: Float) =
+        textPaint(size * 0.72f, fonts.medium, spacing = 0.05f).measureText(stat.label) + size * 0.4f
+      fun valueW(stat: CardStat, size: Float) =
+        textPaint(size, fonts.semibold).measureText(valueOf(stat)) + size * 1.1f
+      val needed = extras.sumOf { (labelW(it, extraSize) + valueW(it, extraSize)).toDouble() }.toFloat() - extraSize * 1.1f
+      val size = min(extraSize, extraSize * width / needed)
+      var left = x
+      for (stat in extras) {
+        text(stat.label, left, baseline, size * 0.72f, fonts.medium, labelColor, spacing = 0.05f)
+        left += labelW(stat, size)
+        text(valueOf(stat), left, baseline, size, fonts.semibold, stat.accentColor ?: CarbonChrono.WHITE)
+        left += valueW(stat, size)
+      }
+    }
+  }
+
+  private companion object {
+    const val INK = 0xFF07080A.toInt()
+    const val TITLE_SPACING = -0.02f
   }
 }

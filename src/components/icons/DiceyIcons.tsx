@@ -87,6 +87,23 @@ export const RouteRibbonIcon: React.FC<IconProps> = ({
   </Svg>
 );
 
+/** Pitched-roof garage with a shutter */
+export const GarageIcon: React.FC<IconProps> = ({
+  size = 22,
+  color = '#FFFFFF',
+  strokeWidth = 1.8,
+}) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M3.5 20V9.6L12 4.5L20.5 9.6V20M7 20V12.5H17V20M7 16.2H17"
+      stroke={color}
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </Svg>
+);
+
 /** Floating HUD picture-in-picture overlay icon */
 export const FloatHudIcon: React.FC<IconProps> = ({
   size = 20,

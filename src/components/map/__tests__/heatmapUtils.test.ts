@@ -44,13 +44,13 @@ function makeSample(overrides: Partial<TelemetrySample> = {}): TelemetrySample {
   };
 }
 
-describe('heatmapUtils (Obsidian Ice)', () => {
-  it('interpolates Obsidian Ice colors across speed, accel, hr and returns muted slate for missing values', () => {
-    expect(getMetricColor(0, 'speed')).toBe('#0ea5e9');
-    expect(getMetricColor(140, 'speed')).toBe('#e879f9');
-    expect(getMetricColor(-6, 'accel')).toBe('#f43f5e');
+describe('heatmapUtils (Carbon Chrono)', () => {
+  it('interpolates emerald to gold to crimson across speed, accel, hr and returns muted slate for missing values', () => {
+    expect(getMetricColor(0, 'speed')).toBe('#34d399');
+    expect(getMetricColor(140, 'speed')).toBe('#ef4444');
+    expect(getMetricColor(-6, 'accel')).toBe('#ef4444');
     expect(getMetricColor(0, 'accel')).toBe('#64748b');
-    expect(getMetricColor(6, 'accel')).toBe('#22c55e');
+    expect(getMetricColor(6, 'accel')).toBe('#34d399');
     expect(getMetricColor(null, 'coolant')).toBe(MISSING_DATA_COLOR);
     expect(getMetricColor(null, 'hr')).toBe(MISSING_DATA_COLOR);
   });
@@ -118,6 +118,15 @@ describe('heatmapUtils (Obsidian Ice)', () => {
       speedKmh: 110,
     });
     expect(getMetricValue(interTickPeak, 'speed')).toBe(110);
+  });
+
+  it('colors elevation against the range of the ride, and keeps a flat ride calm', () => {
+    const climb = [900, 1150, 1400].map((altitudeM, i) => makeSample({ altitudeM, latitude: 13 + i * 0.01 }));
+    const colors = buildMapPoints(climb, 'elevation').map((p) => p.color);
+    expect(colors[0]).toBe('#34d399');
+    expect(colors[2]).toBe('#ef4444');
+    const flat = [900, 902, 901].map((altitudeM, i) => makeSample({ altitudeM, latitude: 13 + i * 0.01 }));
+    expect(buildMapPoints(flat, 'elevation').every((p) => p.color.startsWith('#3') || p.color.startsWith('#4'))).toBe(true);
   });
 
   it('builds unit-aware metric legends including HR and HRV', () => {

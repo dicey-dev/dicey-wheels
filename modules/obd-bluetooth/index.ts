@@ -64,6 +64,7 @@ export interface ObdBluetoothModule {
   stopWatchScan(): Promise<void>;
   connectWatch(address: string): Promise<void>;
   disconnectWatch(): Promise<void>;
+  /** `watchMirror` is ignored while the Dicey Watch app is connected, as it has its own ride controls. */
   updateRideNotification(title: string, subtitle: string, state: RideNotificationState, watchMirror: boolean): Promise<void>;
   updateWatchTelemetry(data: WatchTelemetryPayload): Promise<void>;
   startScan(durationMs: number): Promise<void>;
@@ -77,9 +78,15 @@ export interface ObdBluetoothModule {
   showOverlay(): Promise<boolean>;
   hideOverlay(): Promise<void>;
   isOverlayVisible(): Promise<boolean>;
-  updateOverlayData(data: OverlayTelemetryPayload): Promise<void>;
+  /** `alert` turns the HUD light orange. Losing the bike link mid-ride does so by itself. */
+  updateOverlayData(data: OverlayTelemetryPayload & { alert?: boolean }): Promise<void>;
   startRideService?(title: string, subtitle: string): Promise<void>;
   stopRideService?(): Promise<void>;
+  /**
+   * Takes a ShareCardSpec as JSON. Optional map fields: `lat`/`lon` on every route point, `mapBounds`,
+   * `profileBars` (up to 48 of `{ norm, color }`) and `profileLabel`. Street tiles are requested from CARTO
+   * for the area shown, so pass only coordinates the rider agreed to share.
+   */
   renderShareCard(specJson: string): Promise<RenderedShareCard>;
   shareImageFile(imagePath: string, caption: string | null): Promise<NativeShareResult>;
   saveShareCardToGallery(imagePath: string, displayName: string): Promise<string>;

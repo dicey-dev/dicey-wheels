@@ -2,7 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AppContextValue } from '@/state/AppContext';
 import { colors, fontMono, radii, spacing } from '@/theme/colors';
-import { label as labelText } from '@/theme/typography';
+import { fonts, label as labelText } from '@/theme/typography';
 import { ObdLogEntry } from '@/types';
 import { ActionButton, errorText, tapHaptic } from './shared';
 
@@ -13,7 +13,7 @@ const VISIBLE_LINES = 60;
 const DIRECTION: Record<ObdLogEntry['direction'], { tag: string; color: string }> = {
   tx: { tag: 'TX  ', color: colors.accentBright },
   rx: { tag: 'RX  ', color: colors.green },
-  info: { tag: 'INFO', color: colors.cyan },
+  info: { tag: 'INFO', color: colors.accentBright },
   error: { tag: 'ERR ', color: colors.red },
 };
 
@@ -197,7 +197,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     backgroundColor: colors.fill,
   },
-  chipText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', fontFamily: fontMono },
+  chipText: { color: colors.textSecondary, fontSize: 12, fontFamily: fontMono },
   reply: {
     backgroundColor: colors.bg,
     borderRadius: radii.lg,
@@ -218,9 +218,9 @@ const styles = StyleSheet.create({
   },
   logTitle: labelText,
   freeze: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.lg },
-  freezeText: { color: colors.accentBright, fontSize: 13, fontWeight: '600' },
+  freezeText: { color: colors.accentBright, fontSize: 13, fontFamily: fonts.medium },
   logScroll: { height: 240 },
   logContent: { padding: spacing.lg, gap: 2 },
   logLine: { fontSize: 11, lineHeight: 16, fontFamily: fontMono },
-  logEmpty: { color: colors.textMuted, fontSize: 12 },
+  logEmpty: { color: colors.textMuted, fontSize: 12, fontFamily: fonts.regular },
 });

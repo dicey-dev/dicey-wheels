@@ -24,6 +24,12 @@ import android.os.Looper
 import android.os.PowerManager
 
 /**
+ * The Dicey Watch app already has its own ride controls, so bridging the same ones as a phone notification
+ * would show them twice. Watches without the app still get the notification.
+ */
+internal fun shouldMirrorToWatch(requested: Boolean, companionReady: Boolean): Boolean = requested && !companionReady
+
+/**
  * Foreground service that keeps GPS acquisition, Bluetooth OBD-II I/O, and the 1 Hz
  * ride recording heartbeat active when the rider locks the screen or backgrounds the app.
  */
@@ -219,6 +225,13 @@ class RideRecordingService : Service() {
     notifications?.notify(id, buildNotification(title, subtitle, watchMirror = true))
   }
 
+  /** Obsolete wrist buttons stop working with [mirrorEnabled], so a late tap cannot act twice. */
+  private fun removeMirror() {
+    mirrorEnabled = false
+    notifications?.cancel(MIRROR_ID)
+    notifications?.cancel(SAVED_ID)
+  }
+
   private fun buildNotification(
     title: String, subtitle: String, watchMirror: Boolean = false
   ): Notification {
@@ -362,6 +375,11 @@ class RideRecordingService : Service() {
     // Called on the main queue so a final save confirmation precedes service teardown.
     fun update(title: String, subtitle: String, state: String, mirror: Boolean) {
       instance?.updateMirror(title, subtitle, state, mirror)
+    }
+
+    /** Takes down bridged controls the moment the watch app connects, without waiting for an update. */
+    fun dropWatchMirror() {
+      instance?.removeMirror()
     }
 
     @Volatile var onWatchActionCallback: ((String, String) -> Unit)? = null

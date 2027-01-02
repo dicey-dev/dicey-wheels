@@ -1,393 +1,328 @@
-import React, { memo, useMemo } from 'react';
+import { memo, type ReactNode, useMemo } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Defs, Line, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
-import type { ShareCardSpec, ShareRoutePoint } from '@/export/shareCard';
-import { colors, radii } from '@/theme/colors';
-import { numeral } from '@/theme/typography';
+import Svg, { Circle, Defs, Line, LinearGradient, Path, Pattern, Rect, Stop } from 'react-native-svg';
+import { arcPath } from '@/components/gauges/dialMath';
+import { type StaticRoutePoint, StaticRouteMap } from '@/components/map/StaticRouteMap';
+import type { ShareCardSpec, ShareCardStat } from '@/export/shareCard';
+import { colors } from '@/theme/colors';
+import { fonts } from '@/theme/typography';
 
-interface Props {
-  spec: ShareCardSpec;
-  maxHeight: number;
-  maxWidth: number;
+/**
+ * Live preview of the exported card. Measured in the same layout units as the native renderer
+ * (1080 x 1920 story, 1200 x 675 wide) and scaled down, so what the rider sees is what they get. That
+ * includes the map: without a CARTO key the renderer draws contours instead of streets, and so does this.
+ */
+
+const INK = '#07080A';
+const META = '#C3CAD4';
+const LABEL = '#A3ADBB';
+/** Average width of a Barlow capital, as a fraction of the type size. */
+const CAP_WIDTH = 0.6;
+
+function titleLines(title: string, width: number, maxSize: number, minSize: number): { lines: string[]; size: number } {
+  const fit = (text: string) => width / Math.max(1, text.length * CAP_WIDTH);
+  const words = title.toUpperCase().split(/\s+/).filter(Boolean);
+  const whole = words.join(' ');
+  const single = Math.min(maxSize, fit(whole));
+  if (single >= minSize || words.length < 2) return { lines: [whole], size: Math.max(minSize * 0.72, single) };
+  let best = [whole, ''];
+  let longest = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const pair = [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+    const reach = Math.max(pair[0].length, pair[1].length);
+    if (reach < longest) {
+      longest = reach;
+      best = pair;
+    }
+  }
+  return { lines: best, size: Math.max(minSize * 0.72, Math.min(maxSize * 0.86, ...best.map(fit))) };
 }
 
-function buildSvgPaths(points: ShareRoutePoint[], boxSize: number, pad: number) {
-  const usable = boxSize - pad * 2;
-  const coords = points.map((p) => ({
-    ...p,
-    sx: pad + p.x * usable,
-    sy: pad + p.y * usable,
-  }));
-
-  let fullPath = '';
-  for (let i = 0; i < coords.length; i++) {
-    const cmd = i === 0 || coords[i].segment !== coords[i - 1].segment ? 'M' : 'L';
-    fullPath += `${cmd}${coords[i].sx.toFixed(1)} ${coords[i].sy.toFixed(1)} `;
-  }
-
-  const segments: Array<{ x1: number; y1: number; x2: number; y2: number; color: string }> = [];
-  for (let i = 1; i < coords.length; i++) {
-    const a = coords[i - 1];
-    const b = coords[i];
-    if (a.segment !== b.segment) continue;
-    segments.push({ x1: a.sx, y1: a.sy, x2: b.sx, y2: b.sy, color: b.color });
-  }
-
-  return { coords, fullPath, segments };
+interface StatLayout {
+  value: number;
+  columns: number;
+  height: number;
 }
 
-const RouteGraphic = memo(function RouteGraphic({
-  points,
-  size,
-  transparent,
-}: {
-  points: ShareRoutePoint[];
-  size: number;
-  transparent: boolean;
+function statLayout(spec: ShareCardSpec, value: number, columns: number): StatLayout {
+  const rows = Math.ceil(Math.min(4, spec.stats.length) / columns);
+  return { value, columns, height: rows * value * 1.72 + (spec.secondaryPills.length ? value * 1.025 : 0) };
+}
+
+function Scrim({ id, width, height, stops, horizontal = false }: {
+  id: string;
+  width: number;
+  height: number;
+  stops: Array<[alpha: number, at: number]>;
+  horizontal?: boolean;
 }) {
-  const pad = Math.max(8, size * 0.1);
-  const { coords, fullPath, segments } = useMemo(
-    () => buildSvgPaths(points, size, pad),
-    [points, size, pad]
+  return (
+    <Svg width={width} height={height}>
+      <Defs>
+        <LinearGradient id={id} x1="0" y1="0" x2={horizontal ? '1' : '0'} y2={horizontal ? '0' : '1'}>
+          {stops.map(([alpha, at]) => <Stop key={at} offset={at} stopColor={INK} stopOpacity={alpha} />)}
+        </LinearGradient>
+      </Defs>
+      <Rect width={width} height={height} fill={`url(#${id})`} />
+    </Svg>
   );
+}
 
-  if (coords.length < 2) {
-    return (
-      <View style={[styles.emptyRoute, { width: size, height: size }]}>
-        <Text style={styles.emptyRouteText}>TELEMETRY RIDE</Text>
+const Card = memo(function Card({ spec, width }: { spec: ShareCardSpec; width: number }) {
+  const wide = spec.format === 'wide_16_9';
+  const W = wide ? 1200 : 1080;
+  const H = wide ? 675 : 1920;
+  const k = width / W;
+  const u = (n: number) => n * k;
+  const sticker = spec.style === 'transparent';
+  const photo = spec.style === 'photo' && !!spec.backgroundPhotoUri;
+  const points = useMemo<StaticRoutePoint[]>(
+    () => spec.routePoints.flatMap(({ lat, lon, color, segment, highlight }) =>
+      lat === undefined || lon === undefined ? [] : [{ lat, lon, color, segment, highlight }]),
+    [spec.routePoints]
+  );
+  const meta = [spec.dateLabel, spec.bikeLabel].filter(Boolean).join('  ·  ');
+  const bars = spec.profileBars ?? [];
+
+  const at = (left: number, top: number, w?: number, h?: number) =>
+    ({ position: 'absolute', left: u(left), top: u(top), width: w && u(w), height: h && u(h) }) as const;
+  const type = (size: number, family: string = fonts.medium, color = '#FFFFFF') =>
+    ({ fontSize: u(size), fontFamily: family, color, includeFontPadding: false, fontVariant: ['tabular-nums' as const] });
+  const shadow = sticker ? { textShadowColor: 'rgba(0,0,0,0.85)', textShadowRadius: 3, textShadowOffset: { width: 0, height: 1 } } : null;
+
+  const brand = (x: number, y: number, scale: number) => (
+    <View style={[at(x - 24 * scale, y - 24 * scale), { flexDirection: 'row', alignItems: 'center', gap: u(16 * scale) }]}>
+      <Svg width={u(48 * scale)} height={u(48 * scale)} viewBox="0 0 48 48">
+        <Path d={arcPath(24, 21, 140, 400)} stroke="#FFFFFF" strokeOpacity={0.38} strokeWidth={5.4} strokeLinecap="round" fill="none" />
+        <Path d={arcPath(24, 21, 140, 295)} stroke={colors.accent} strokeWidth={5.4} strokeLinecap="round" fill="none" />
+        <Line x1={24} y1={24} x2={34} y2={10.4} stroke="#FFFFFF" strokeWidth={4.6} strokeLinecap="round" />
+        <Circle cx={24} cy={24} r={4.6} fill="#FFFFFF" />
+      </Svg>
+      <Text allowFontScaling={false} style={[type(31 * scale, fonts.semibold), { letterSpacing: u(5.3 * scale) }, shadow]}>
+        {spec.brandLabel}
+      </Text>
+    </View>
+  );
+  const badge = (right: number, top: number, size: number) => spec.isSimulated ? (
+    <View style={[styles.badge, {
+      right: width - u(right), top: u(top), paddingHorizontal: u(size * 0.75), paddingVertical: u(size * 0.35), borderRadius: u(size),
+    }]}>
+      <Text allowFontScaling={false} style={[type(size, fonts.semibold, META), { letterSpacing: u(size * 0.1) }]}>SAMPLE</Text>
+    </View>
+  ) : null;
+  const title = ({ lines, size }: ReturnType<typeof titleLines>) => lines.filter(Boolean).map((line) => (
+    <Text key={line} allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit
+      style={[type(size, fonts.semibold), { lineHeight: u(size * 0.94), letterSpacing: u(size * -0.02) }, shadow]}>{line}</Text>
+  ));
+  const profile = (barHeight: number, labelSize: number) => bars.length ? (
+    <View>
+      {spec.profileLabel ? (
+        <Text allowFontScaling={false} style={[type(labelSize, fonts.medium, sticker ? '#E2E8F0' : LABEL),
+          { height: u(labelSize * 1.5), letterSpacing: u(labelSize * 0.08) }, shadow]}>{spec.profileLabel}</Text>
+      ) : null}
+      <View style={{ height: u(barHeight), flexDirection: 'row', alignItems: 'flex-end' }}>
+        {bars.map(({ norm, color }, i) => (
+          <View key={i} style={{ flex: 1 }}>
+            <View style={{ width: '56%', height: u(barHeight * (0.1 + 0.9 * norm)), borderRadius: u(4), backgroundColor: color }} />
+          </View>
+        ))}
       </View>
+    </View>
+  ) : null;
+  const stats = ({ value, columns }: StatLayout) => (
+    <View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+        {spec.stats.slice(0, 4).map((stat) => (
+          <View key={stat.key} style={{ width: `${100 / columns}%`, height: u(value * 1.72), paddingRight: u(value * 0.28) }}>
+            <Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit
+              style={[type(value, fonts.semibold, stat.accentColor), { height: u(value * 1.1), lineHeight: u(value * 1.05) }, shadow]}>
+              {stat.value}
+              {stat.unit ? <Text style={type(value * 0.46, fonts.medium, META)}> {stat.unit}</Text> : null}
+            </Text>
+            <Text allowFontScaling={false} numberOfLines={1}
+              style={[type(value * 0.34, fonts.medium, sticker ? '#E2E8F0' : LABEL), { letterSpacing: u(value * 0.017) }, shadow]}>
+              {stat.label}
+            </Text>
+          </View>
+        ))}
+      </View>
+      {spec.secondaryPills.length > 0 && (
+        <View style={[styles.extras, {
+          gap: u(value * 0.5), paddingTop: u(value * 0.2), borderTopWidth: sticker ? 0 : StyleSheet.hairlineWidth,
+        }]}>
+          {spec.secondaryPills.map((stat: ShareCardStat) => (
+            <Text key={stat.key} allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={[styles.extra, shadow]}>
+              <Text style={type(value * 0.33, fonts.medium, LABEL)}>{stat.label}  </Text>
+              <Text style={type(value * 0.46, fonts.semibold, stat.accentColor)}>{stat.value} {stat.unit}</Text>
+            </Text>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+  /** Map with the route framed in `area`, both in layout units relative to the map itself. */
+  const map = (w: number, h: number, pad: { top: number; right: number; bottom: number; left: number }, stroke: number, compact = false) =>
+    points.length > 1 ? (
+      <StaticRouteMap points={points} width={u(w)} height={u(h)} stroke={u(stroke)} bare={sticker} compact={compact}
+        insets={{ top: u(pad.top), right: u(pad.right), bottom: u(pad.bottom), left: u(pad.left) }} />
+    ) : (
+      <View style={[styles.noRoute, { width: u(w), height: u(h), paddingBottom: u(pad.bottom), paddingTop: u(pad.top) }]}>
+        {!sticker && <Text allowFontScaling={false} style={[type(30, fonts.medium, LABEL), { letterSpacing: u(4) }]}>TELEMETRY RIDE</Text>}
+      </View>
+    );
+
+  let content: ReactNode;
+  if (wide && photo) {
+    const card = { left: 700, top: 48, w: 452, h: 579 };
+    const size = statLayout(spec, 44, 2);
+    const mapH = points.length > 1 ? card.h - size.height - 42 : 0;
+    const top = card.top + card.h - size.height - 20 - (mapH ? mapH + 22 : 28);
+    const heading = titleLines(spec.title, 596, 76, 58);
+    content = (
+      <>
+        <View style={at(0, 0)}><Scrim id="top" width={width} height={u(H * 0.45)} stops={[[0.6, 0], [0, 1]]} /></View>
+        <View style={at(0, H * 0.34)}><Scrim id="low" width={width} height={u(H * 0.66)} stops={[[0, 0], [0.55, 0.45], [0.9, 1]]} /></View>
+        {brand(74, 74, 0.82)}
+        {badge(620, 54, 18)}
+        <View style={[styles.glass, at(card.left, top, card.w, card.top + card.h - top), { borderRadius: u(36) }]}>
+          {mapH > 0 && map(card.w, mapH, { top: 42, right: 42, bottom: 42, left: 42 }, 7)}
+          <View style={{ padding: u(32), paddingTop: u(22) }}>{stats(size)}</View>
+        </View>
+        <View style={[styles.low, { left: u(56), width: u(596), bottom: u(52) }]}>
+          <Text allowFontScaling={false} numberOfLines={1} style={[type(25, fonts.medium, '#D3D9E1'), { marginBottom: u(10) }]}>{meta}</Text>
+          {title(heading)}
+          <View style={{ height: u(16) }} />
+          {profile(46, 16)}
+        </View>
+      </>
+    );
+  } else if (wide) {
+    const size = statLayout(spec, 50, 2);
+    content = (
+      <>
+        <View style={at(0, 0)}>{map(W, H, { top: 90, right: 80, bottom: 90, left: 560 }, 8)}</View>
+        {!sticker && (
+          <View style={at(0, 0)}>
+            <Scrim id="side" width={u(W * 0.62)} height={u(H)} horizontal stops={[[0.95, 0], [0.88, 0.5], [0.45, 0.76], [0, 1]]} />
+          </View>
+        )}
+        {brand(74, 74, 0.82)}
+        {badge(1144, 54, 18)}
+        <View style={[styles.low, { left: u(56), width: u(430), bottom: u(40) }]}>
+          <Text allowFontScaling={false} numberOfLines={1} style={[type(23, fonts.medium, META), { marginBottom: u(8) }, shadow]}>{meta}</Text>
+          {title(titleLines(spec.title, 490, 76, 60))}
+          <View style={{ height: u(20) }} />
+          {profile(42, 15)}
+          <View style={{ height: u(22) }} />
+          {stats(size)}
+        </View>
+      </>
+    );
+  } else if (photo) {
+    const size = statLayout(spec, spec.stats.length > 3 ? 62 : 76, Math.max(1, Math.min(4, spec.stats.length)));
+    const mapH = points.length > 1 ? 430 : 0;
+    const cardH = mapH + 168 + (bars.length ? 142 : 0) + size.height + 32;
+    content = (
+      <>
+        <View style={at(0, 0)}><Scrim id="top" width={width} height={u(H * 0.5)} stops={[[0.72, 0], [0.12, 0.6], [0, 1]]} /></View>
+        <View style={at(0, H * 0.36)}><Scrim id="low" width={width} height={u(H * 0.64)} stops={[[0, 0], [0.74, 0.62], [0.94, 1]]} /></View>
+        {brand(96, 272, 1.12)}
+        {badge(1008, 248, 24)}
+        <View style={[styles.glass, at(66, H - 268 - cardH, W - 132, cardH), { borderRadius: u(54) }]}>
+          {mapH > 0 && map(W - 132, mapH, { top: 54, right: 54, bottom: 54, left: 54 }, 9)}
+          <View style={{ paddingHorizontal: u(44), paddingTop: u(26) }}>
+            <Text allowFontScaling={false} numberOfLines={1} style={[type(68, fonts.semibold), { lineHeight: u(76) }]}>
+              {spec.title.toUpperCase()}
+            </Text>
+            <Text allowFontScaling={false} numberOfLines={1} style={[type(34, fonts.regular, META), { marginBottom: u(20) }]}>{meta}</Text>
+            {profile(64, 22)}
+            <View style={{ height: u(36) }} />
+            {stats(size)}
+          </View>
+        </View>
+      </>
+    );
+  } else {
+    const size = statLayout(spec, spec.stats.length > 3 ? 66 : 82, Math.max(1, Math.min(4, spec.stats.length)));
+    const plateH = 68 + (bars.length ? 148 : 0) + size.height;
+    const plateTop = H - 268 - plateH;
+    const heading = titleLines(spec.title, 936, 132, 104);
+    const titleTop = plateTop - 40 - heading.lines.filter(Boolean).length * heading.size * 0.94 - 62;
+    const mapH = plateTop + 150;
+    content = (
+      <>
+        <View style={at(0, 0)}>{map(W, mapH, { top: 350, right: 150, bottom: mapH - titleTop + 70, left: 150 }, 12)}</View>
+        {!sticker && (
+          <>
+            <View style={at(0, 0)}><Scrim id="top" width={width} height={u(300)} stops={[[0.8, 0], [0, 1]]} /></View>
+            <View style={at(0, titleTop - 190)}>
+              <Scrim id="low" width={width} height={u(mapH - titleTop + 190) + 1}
+                stops={[[0, 0], [0.8, 0.42], [0.94, 0.72], [1, 1]]} />
+            </View>
+          </>
+        )}
+        {brand(96, 272, 1.12)}
+        {badge(1008, 248, 24)}
+        <View style={at(72, titleTop, 936)}>
+          <Text allowFontScaling={false} numberOfLines={1} style={[type(36, fonts.medium, META), { height: u(62) }, shadow]}>{meta}</Text>
+          {title(heading)}
+        </View>
+        <View style={[at(72, plateTop, 936, plateH), !sticker && styles.glass,
+          { borderRadius: u(44), paddingHorizontal: u(sticker ? 0 : 36), paddingTop: u(36) }]}>
+          {profile(72, 23)}
+          {bars.length > 0 && <View style={{ height: u(148 - 72 - 34.5) }} />}
+          {stats(size)}
+        </View>
+      </>
     );
   }
 
-  const start = coords[0];
-  const end = coords[coords.length - 1];
-  const strokeW = Math.max(2.4, size * 0.022);
-
   return (
-    <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      <Path
-        d={fullPath}
-        fill="none"
-        stroke="rgba(56, 189, 248, 0.22)"
-        strokeWidth={strokeW * 2.6}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <Path
-        d={fullPath}
-        fill="none"
-        stroke={transparent ? 'rgba(8, 10, 15, 0.72)' : 'rgba(8, 10, 15, 0.88)'}
-        strokeWidth={strokeW * 1.6}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {segments.map((seg, i) => (
-        <Line
-          key={i}
-          x1={seg.x1}
-          y1={seg.y1}
-          x2={seg.x2}
-          y2={seg.y2}
-          stroke={seg.color}
-          strokeWidth={strokeW}
-          strokeLinecap="round"
-        />
-      ))}
-      {coords.map((p, i) =>
-        p.highlight ? (
-          <Circle
-            key={`hl-${i}`}
-            cx={p.sx}
-            cy={p.sy}
-            r={strokeW * 0.9}
-            fill={colors.gold}
-            stroke={colors.bg}
-            strokeWidth={1.2}
-          />
-        ) : null
+    <View style={{ width, height: u(H), backgroundColor: INK }}>
+      {photo && <Image source={{ uri: spec.backgroundPhotoUri! }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+      {sticker && (
+        <Svg width={width} height={u(H)} style={StyleSheet.absoluteFill}>
+          <Defs>
+            <Pattern id="check" width={16} height={16} patternUnits="userSpaceOnUse">
+              <Rect width={16} height={16} fill="#1B2028" />
+              <Rect width={8} height={8} fill="#252B35" />
+              <Rect x={8} y={8} width={8} height={8} fill="#252B35" />
+            </Pattern>
+          </Defs>
+          <Rect width={width} height={u(H)} fill="url(#check)" />
+        </Svg>
       )}
-      <Circle cx={start.sx} cy={start.sy} r={strokeW * 1.05} fill={colors.green} stroke={colors.bg} strokeWidth={1.3} />
-      <Circle cx={end.sx} cy={end.sy} r={strokeW * 1.15} fill={colors.accent} stroke={colors.bg} strokeWidth={1.3} />
-    </Svg>
-  );
-});
-
-const BrandMark = memo(function BrandMark({ compact }: { compact?: boolean }) {
-  const s = compact ? 12 : 14;
-  return (
-    <View style={styles.brandRow}>
-      <Svg width={s} height={s} viewBox="0 0 24 24">
-        <Path
-          d="M5 17 A9 9 0 1 1 19.5 11"
-          fill="none"
-          stroke={colors.accent}
-          strokeWidth={3.2}
-          strokeLinecap="round"
-        />
-        <Path
-          d="M20.2 13.8 A9 9 0 0 1 19 17.5"
-          fill="none"
-          stroke={colors.red}
-          strokeWidth={3.2}
-          strokeLinecap="round"
-        />
-      </Svg>
-      <Text style={[styles.brandText, compact && styles.brandTextCompact]}>DICEY WHEELS</Text>
+      {content}
     </View>
   );
 });
 
-/** Live WYSIWYG preview matching RideShareCardRenderer.kt for 9:16 vertical and 16:9 widescreen cards. */
-export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxHeight, maxWidth }: Props) {
-  const ratio = spec.width / spec.height;
-  let cardW = maxWidth;
-  let cardH = cardW / ratio;
-  if (cardH > maxHeight) {
-    cardH = maxHeight;
-    cardW = cardH * ratio;
-  }
-
-  const isWide = spec.format === 'wide_16_9';
-  const isTransparent = spec.style === 'transparent';
-  const hasPhoto = spec.style === 'photo' && Boolean(spec.backgroundPhotoUri);
-
+export const ShareCardPreview = memo(function ShareCardPreview({ spec, maxWidth, maxHeight }: {
+  spec: ShareCardSpec;
+  maxWidth: number;
+  maxHeight: number;
+}) {
+  const width = Math.floor(Math.min(maxWidth, maxHeight * (spec.width / spec.height)));
+  if (width <= 0) return null;
   return (
-    <View style={[styles.frame, { width: cardW, height: cardH }]}>
-      {/* Background layer */}
-      {isTransparent ? (
-        <Svg width={cardW} height={cardH} style={StyleSheet.absoluteFill}>
-          <Rect width={cardW} height={cardH} fill="#141821" />
-          {Array.from({ length: Math.ceil(cardH / 16) }, (_, row) =>
-            Array.from({ length: Math.ceil(cardW / 16) }, (_, col) =>
-              (row + col) % 2 === 0 ? (
-                <Rect key={`${row}-${col}`} x={col * 16} y={row * 16} width={16} height={16} fill="#1D2330" />
-              ) : null
-            )
-          )}
-        </Svg>
-      ) : hasPhoto ? (
-        <>
-          <Image
-            source={{ uri: spec.backgroundPhotoUri! }}
-            style={StyleSheet.absoluteFill}
-            resizeMode="cover"
-          />
-          <Svg width={cardW} height={cardH} style={StyleSheet.absoluteFill}>
-            <Defs>
-              <LinearGradient id="photoScrim" x1="0" y1="0" x2={isWide ? '1' : '0'} y2={isWide ? '0' : '1'}>
-                <Stop offset="0" stopColor="#080A0F" stopOpacity={isWide ? '0.6' : '0.78'} />
-                <Stop offset="0.45" stopColor="#080A0F" stopOpacity={isWide ? '0.52' : '0.25'} />
-                <Stop offset="1" stopColor="#080A0F" stopOpacity="0.90" />
-              </LinearGradient>
-            </Defs>
-            <Rect width={cardW} height={cardH} fill="url(#photoScrim)" />
-          </Svg>
-        </>
-      ) : (
-        <Svg width={cardW} height={cardH} style={StyleSheet.absoluteFill}>
-          <Defs>
-            <RadialGradient id="iceGlow" cx={isWide ? '28%' : '50%'} cy={isWide ? '50%' : '42%'} r="55%">
-              <Stop offset="0" stopColor="#38BDF8" stopOpacity="0.18" />
-              <Stop offset="0.5" stopColor="#818CF8" stopOpacity="0.06" />
-              <Stop offset="1" stopColor="#080A0F" stopOpacity="0" />
-            </RadialGradient>
-          </Defs>
-          <Rect width={cardW} height={cardH} fill={colors.bg} />
-          <Rect width={cardW} height={cardH} fill="url(#iceGlow)" />
-        </Svg>
-      )}
-
-      {/* Foreground layout */}
-      {isWide ? (
-        <View style={styles.wideLayout}>
-          <View style={[styles.wideRouteBox, !isTransparent && styles.wideRouteCard]}>
-            <RouteGraphic points={spec.routePoints} size={Math.min(cardW * 0.42, cardH - 36)} transparent={isTransparent} />
-          </View>
-          <View style={styles.wideRight}>
-            <View style={styles.badgeRow}>
-              <View style={styles.bikePill}>
-                <Text style={styles.bikePillText} numberOfLines={1}>{spec.bikeLabel.toUpperCase()}</Text>
-              </View>
-              {spec.isSimulated && (
-                <View style={styles.samplePill}>
-                  <Text style={styles.samplePillText}>SAMPLE</Text>
-                </View>
-              )}
-            </View>
-            <Text style={styles.wideTitle} numberOfLines={1}>{spec.title}</Text>
-            <Text style={styles.wideDate} numberOfLines={1}>{spec.dateLabel}</Text>
-            <View style={styles.wideGrid}>
-              {spec.stats.slice(0, 4).map((stat) => (
-                <View key={stat.key} style={styles.gridCell}>
-                  <Text style={styles.wideLabel}>{stat.label}</Text>
-                  <Text
-                    style={[styles.wideValue, stat.accentColor ? { color: stat.accentColor } : null]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                  >
-                    {stat.value}
-                    {stat.unit ? <Text style={styles.wideUnit}> {stat.unit}</Text> : null}
-                  </Text>
-                </View>
-              ))}
-            </View>
-            {spec.secondaryPills.length > 0 && (
-              <View style={styles.secondaryRow}>
-                {spec.secondaryPills.map((pill) => (
-                  <View key={pill.key} style={styles.secBlock}>
-                    <Text style={styles.secLabel}>{pill.label}</Text>
-                    <Text style={[styles.secVal, pill.accentColor ? { color: pill.accentColor } : null]} numberOfLines={1}>
-                      {pill.value}{pill.unit ? ` ${pill.unit}` : ''}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            )}
-            <View style={styles.wideFooter}>
-              <BrandMark compact />
-            </View>
-          </View>
-        </View>
-      ) : (
-        <View style={styles.storyLayout}>
-          <View style={styles.storyHeader}>
-            <View style={styles.badgeRow}>
-              <View style={styles.bikePill}>
-                <Text style={styles.bikePillText} numberOfLines={1}>{spec.bikeLabel.toUpperCase()}</Text>
-              </View>
-              {spec.isSimulated && (
-                <View style={styles.samplePill}>
-                  <Text style={styles.samplePillText}>SAMPLE</Text>
-                </View>
-              )}
-            </View>
-            <Text style={styles.storyTitle} numberOfLines={1}>{spec.title}</Text>
-            <Text style={styles.storyDate} numberOfLines={1}>{spec.dateLabel}</Text>
-          </View>
-
-          <View style={styles.storyRouteWrap}>
-            <RouteGraphic
-              points={spec.routePoints}
-              size={Math.min(cardW - 36, cardH * 0.37)}
-              transparent={isTransparent}
-            />
-          </View>
-
-          <View style={[styles.storyCard, !isTransparent && styles.storyCardOpaque]}>
-            <View style={styles.storyGrid}>
-              {spec.stats.slice(0, 4).map((stat) => (
-                <View key={stat.key} style={styles.gridCell}>
-                  <Text style={styles.storyLabel}>{stat.label}</Text>
-                  <Text
-                    style={[styles.storyValue, stat.accentColor ? { color: stat.accentColor } : null]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                  >
-                    {stat.value}
-                    {stat.unit ? <Text style={styles.storyUnit}> {stat.unit}</Text> : null}
-                  </Text>
-                </View>
-              ))}
-            </View>
-            {spec.secondaryPills.length > 0 && (
-              <View style={[styles.secondaryRow, !isTransparent && styles.secondaryDivider]}>
-                {spec.secondaryPills.map((pill) => (
-                  <View key={pill.key} style={styles.secBlock}>
-                    <Text style={styles.secLabel}>{pill.label}</Text>
-                    <Text style={[styles.secVal, pill.accentColor ? { color: pill.accentColor } : null]} numberOfLines={1}>
-                      {pill.value}{pill.unit ? ` ${pill.unit}` : ''}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
-
-          <View style={styles.storyFooter}>
-            <BrandMark />
-          </View>
-        </View>
-      )}
+    <View style={styles.frame} accessible accessibilityRole="image" accessibilityLabel={`Share card preview. ${spec.caption}`}>
+      <Card spec={spec} width={width} />
     </View>
   );
 });
 
 const styles = StyleSheet.create({
-  frame: {
-    borderRadius: radii.lg,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignSelf: 'center',
+  frame: { borderRadius: 14, borderWidth: 1, borderColor: colors.edge, overflow: 'hidden' },
+  glass: {
+    backgroundColor: 'rgba(10, 13, 18, 0.86)', borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.2)', overflow: 'hidden',
   },
-  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  bikePill: {
-    backgroundColor: 'rgba(26, 31, 43, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.45)',
-    borderRadius: radii.pill,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+  low: { position: 'absolute' },
+  badge: {
+    position: 'absolute', backgroundColor: 'rgba(10, 13, 18, 0.84)', borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
   },
-  bikePillText: { color: colors.accent, fontSize: 7.5, fontWeight: '800', letterSpacing: 0.6 },
-  samplePill: {
-    backgroundColor: 'rgba(26, 31, 43, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(129, 140, 248, 0.5)',
-    borderRadius: radii.pill,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  samplePillText: { color: colors.purple, fontSize: 7.5, fontWeight: '800', letterSpacing: 0.6 },
-
-  // Vertical 9:16 preview
-  storyLayout: { flex: 1, paddingHorizontal: 14, paddingTop: 22, paddingBottom: 12, justifyContent: 'space-between' },
-  storyHeader: { gap: 3 },
-  storyTitle: { color: colors.text, fontSize: 15, fontWeight: '800', letterSpacing: -0.2 },
-  storyDate: { color: colors.textSecondary, fontSize: 8.5, fontWeight: '500' },
-  storyRouteWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  storyCard: { gap: 8, paddingVertical: 8 },
-  storyCardOpaque: {
-    backgroundColor: 'rgba(17, 20, 28, 0.86)',
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 10,
-  },
-  storyGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 7 },
-  gridCell: { width: '50%', paddingRight: 6 },
-  storyLabel: { color: colors.textMuted, fontSize: 7, fontWeight: '700', letterSpacing: 0.6 },
-  storyValue: { ...numeral, fontSize: 16, fontWeight: '800' },
-  storyUnit: { color: colors.textSecondary, fontSize: 8.5, fontWeight: '700' },
-  storyFooter: { paddingTop: 4 },
-
-  // Widescreen 16:9 preview
-  wideLayout: { flex: 1, flexDirection: 'row', padding: 12, gap: 12 },
-  wideRouteBox: { flex: 0.92, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
-  wideRouteCard: {
-    backgroundColor: 'rgba(17, 20, 28, 0.78)',
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  wideRight: { flex: 1.08, justifyContent: 'space-between', paddingVertical: 2 },
-  wideTitle: { color: colors.text, fontSize: 13, fontWeight: '800', marginTop: 4 },
-  wideDate: { color: colors.textSecondary, fontSize: 7.5, fontWeight: '500' },
-  wideGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 5, marginTop: 6 },
-  wideLabel: { color: colors.textMuted, fontSize: 6.5, fontWeight: '700', letterSpacing: 0.5 },
-  wideValue: { ...numeral, fontSize: 13, fontWeight: '800' },
-  wideUnit: { color: colors.textSecondary, fontSize: 7.5, fontWeight: '700' },
-  wideFooter: { marginTop: 4 },
-
-  // Shared secondary & footer
-  secondaryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 4 },
-  secondaryDivider: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 7 },
-  secBlock: { gap: 1 },
-  secLabel: { color: colors.textMuted, fontSize: 6.5, fontWeight: '700', letterSpacing: 0.5 },
-  secVal: { ...numeral, fontSize: 8.5, fontWeight: '700' },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  brandText: { color: colors.textSecondary, fontSize: 8, fontWeight: '800', letterSpacing: 1.4 },
-  brandTextCompact: { fontSize: 7, letterSpacing: 1.1 },
-  emptyRoute: { alignItems: 'center', justifyContent: 'center' },
-  emptyRouteText: { color: colors.textMuted, fontSize: 9, fontWeight: '700', letterSpacing: 1.2 },
+  extras: { flexDirection: 'row', alignItems: 'baseline', borderTopColor: 'rgba(255, 255, 255, 0.16)' },
+  extra: { flexShrink: 1 },
+  noRoute: { alignItems: 'center', justifyContent: 'center' },
 });

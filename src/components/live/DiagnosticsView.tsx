@@ -1,11 +1,9 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { AppContextValue } from '@/state/AppContext';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, code as codeText, numeral } from '@/theme/typography';
-import { DtcCode, EcuInfo, ObdLogEntry } from '@/types';
-import { ObdTerminal } from './ObdTerminal';
+import { body, code as codeText, fonts, numeral } from '@/theme/typography';
+import { DtcCode, EcuInfo } from '@/types';
 import { ActionButton, BATTERY_WARNING_V, Collapsible, IconName } from './shared';
 import { DtcDiagnostics } from './useDtcDiagnostics';
 
@@ -13,8 +11,6 @@ export interface DiagnosticsViewProps {
   ecuInfo: EcuInfo | null;
   batteryVoltage: number | null;
   dtc: DtcDiagnostics;
-  logs: ObdLogEntry[];
-  sendRawObdCommand: AppContextValue['sendRawObdCommand'];
 }
 
 /** Shown only while a bike is connected. Scanning comes first; reference data stays folded. */
@@ -22,25 +18,13 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
   ecuInfo,
   batteryVoltage,
   dtc,
-  logs,
-  sendRawObdCommand,
 }) => (
   <ScrollView
     contentContainerStyle={styles.content}
-    keyboardShouldPersistTaps="handled"
-    automaticallyAdjustKeyboardInsets
     showsVerticalScrollIndicator={false}
   >
     <TroubleCodes ecuInfo={ecuInfo} dtc={dtc} />
     <EcuCard ecuInfo={ecuInfo} batteryVoltage={batteryVoltage} />
-    <Collapsible title="Advanced OBD terminal">
-      <ObdTerminal
-        connected
-        logs={logs}
-        sendRawObdCommand={sendRawObdCommand}
-        onClearCodes={dtc.confirmClear}
-      />
-    </Collapsible>
   </ScrollView>
 );
 
@@ -69,7 +53,7 @@ const EcuCard = React.memo(function EcuCard({
       <InfoRow
         label="Battery"
         value={volts === null ? null : `${volts.toFixed(1)} V${lowBattery ? ' (low)' : ''}`}
-        color={lowBattery ? colors.amber : undefined}
+        color={lowBattery ? colors.warning : undefined}
         last
       />
     </Collapsible>
@@ -116,7 +100,7 @@ const TroubleCodes: React.FC<{ ecuInfo: EcuInfo | null; dtc: DtcDiagnostics }> =
       ) : codes.length > 0 ? (
         <Notice
           icon="warning"
-          color={colors.red}
+          color={colors.warning}
           title={`${codes.length} fault ${codes.length === 1 ? 'code' : 'codes'}`}
           body={scanned.trim()}
         />
@@ -124,7 +108,7 @@ const TroubleCodes: React.FC<{ ecuInfo: EcuInfo | null; dtc: DtcDiagnostics }> =
         // An empty reply can also mean the read was missed, so never call that a clean bill.
         <Notice
           icon="warning"
-          color={colors.amber}
+          color={colors.warning}
           title="Codes reported but not read"
           body={`The ECU counts ${reported} stored ${reported === 1 ? 'code' : 'codes'}, but the scan returned none. Scan again.`}
         />
@@ -165,7 +149,7 @@ const TroubleCodes: React.FC<{ ecuInfo: EcuInfo | null; dtc: DtcDiagnostics }> =
 
 const DtcRow: React.FC<{ code: DtcCode }> = ({ code }) => {
   const stored = code.status === 'stored';
-  const color = stored ? colors.red : colors.amber;
+  const color = stored ? colors.red : colors.warning;
   return (
     <View style={[styles.card, styles.dtc]}>
       <View style={styles.dtcTop}>
@@ -175,7 +159,7 @@ const DtcRow: React.FC<{ code: DtcCode }> = ({ code }) => {
         <View
           style={[
             styles.severity,
-            { backgroundColor: stored ? colors.redMuted : colors.amberMuted },
+            { backgroundColor: stored ? colors.redMuted : colors.warningMuted },
           ]}
         >
           <Text style={[styles.severityText, { color }]}>
@@ -224,20 +208,20 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   infoRowLast: { borderBottomWidth: 0 },
-  infoLabel: { color: colors.textSecondary, fontSize: 14 },
+  infoLabel: { color: colors.textSecondary, fontSize: 14, fontFamily: fonts.regular },
   infoValue: { ...numeral, flex: 1, textAlign: 'right', fontSize: 13 },
   dtc: { paddingVertical: spacing.lg, gap: spacing.sm },
   dtcTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  dtcCode: { ...codeText, color: colors.text, fontSize: 20, fontWeight: '700' },
+  dtcCode: { ...codeText, color: colors.text, fontSize: 20, fontFamily: fonts.semibold },
   severity: { borderRadius: radii.pill, paddingHorizontal: 10, paddingVertical: 3 },
-  severityText: { fontSize: 11, fontWeight: '700' },
+  severityText: { fontSize: 11, fontFamily: fonts.semibold },
   system: {
     marginLeft: 'auto',
     color: colors.textMuted,
-    fontSize: 12,
+    fontSize: 12, fontFamily: fonts.regular,
     textTransform: 'capitalize',
   },
-  dtcDescription: { color: colors.text, fontSize: 14, lineHeight: 20 },
+  dtcDescription: { color: colors.text, fontSize: 14, fontFamily: fonts.regular, lineHeight: 20 },
   notice: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -245,6 +229,6 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.lg,
   },
   noticeText: { flex: 1 },
-  noticeTitle: { fontSize: 15, fontWeight: '700' },
+  noticeTitle: { fontSize: 15, fontFamily: fonts.semibold },
   noticeBody: { ...body, marginTop: 2 },
 });

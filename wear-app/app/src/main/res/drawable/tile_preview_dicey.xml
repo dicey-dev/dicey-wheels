@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tile picker preview: ready dot, last-ride lines and the start pill. Shapes only, so it needs no font. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="200dp"
+    android:viewportWidth="200"
+    android:viewportHeight="200">
+    <path
+        android:fillColor="#FF07080A"
+        android:pathData="M100,0 A100,100 0 1 1 100,200 A100,100 0 1 1 100,0 Z" />
+    <path
+        android:pathData="M34,138 A76,76 0 1 1 166,138"
+        android:strokeColor="#FF141820"
+        android:strokeLineCap="round"
+        android:strokeWidth="9" />
+    <path
+        android:pathData="M34,138 A76,76 0 0 1 100,24"
+        android:strokeColor="#FF34D399"
+        android:strokeLineCap="round"
+        android:strokeWidth="9" />
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M68,64 a5,5 0 1 1 10,0 a5,5 0 1 1 -10,0 Z" />
+    <path
+        android:pathData="M88,64 H130"
+        android:strokeColor="#FFF4F6FA"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+    <path
+        android:pathData="M72,88 H128"
+        android:strokeColor="#FF8E98A8"
+        android:strokeLineCap="round"
+        android:strokeWidth="6" />
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M64,108 H136 A23,23 0 0 1 136,154 H64 A23,23 0 0 1 64,108 Z" />
+    <path
+        android:fillColor="#FF04140D"
+        android:pathData="M91,118 L113,131 L91,144 Z" />
+</vector>

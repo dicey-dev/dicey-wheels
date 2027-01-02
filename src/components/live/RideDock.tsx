@@ -1,290 +1,189 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { RideRecorderState } from '@/telemetry/rideRecorder';
-import { colors, radii, RIDE_CONTROL_HEIGHT, spacing } from '@/theme/colors';
-import { PauseReason } from '@/types';
-import { BottomSheet, SheetRow } from './BottomSheet';
-import { PulseDot } from './PulseDot';
-import { ActionButton, tapHaptic } from './shared';
+import { FloatHudIcon } from '@/components/icons/DiceyIcons';
+import type { RideRecorderState } from '@/telemetry/rideRecorder';
+import { colors, DOCK_HEIGHT, radii, RIDE_MARGIN } from '@/theme/colors';
+import { fonts } from '@/theme/typography';
+import type { IconName } from './shared';
 
 export type PendingAction = 'start' | 'stop' | 'discard';
+export type RideView = 'dial' | 'map';
 
-export interface BikeNotice {
-  kind: 'ready' | 'demo' | 'busy' | 'missing';
-  text: string;
-}
+/** Touch reaches this far above the drawn bar. Below it, touch runs to the edge of the screen. */
+const REACH_ABOVE = 10;
+/** A second tap on Finish only counts while the button still asks for it. */
+const CONFIRM_MS = 3000;
 
 export interface RideDockProps {
   ready: boolean;
+  view: RideView;
   recorderState: RideRecorderState;
-  pauseReason: PauseReason;
   pending: PendingAction | null;
   /** The last save failed; the ride is still in memory. */
   saveFailed: boolean;
   highlights: number;
-  bike: BikeNotice;
-  /** What this recording lacks, or that it is a demo. */
-  recordingNote: string | null;
-  onOpenBike: () => void;
+  hud: { supported: boolean; visible: boolean };
+  /** Space under the bar down to the screen edge. It belongs to the buttons too. */
+  bottomInset: number;
+  onToggleView: () => void;
+  onToggleHud: () => void;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
-  onStayPaused: () => void;
   onHighlight: () => void;
   onFinish: () => void;
   onKeepRide: () => void;
-  onDiscard: () => void;
 }
 
-const NOTICE_COLORS: Record<BikeNotice['kind'], string> = {
-  ready: colors.green,
-  demo: colors.purple,
-  busy: colors.cyan,
-  missing: colors.textMuted,
+type Tone = 'plain' | 'start' | 'gold' | 'finish' | 'armed' | 'resume' | 'on';
+
+const TONES: Record<Tone, { bg: string; border: string; text: string }> = {
+  plain: { bg: colors.fill, border: 'transparent', text: colors.text },
+  start: { bg: colors.accent, border: 'transparent', text: colors.primaryText },
+  gold: { bg: colors.goldMuted, border: colors.goldBorder, text: colors.goldText },
+  finish: { bg: 'rgba(239, 68, 68, 0.06)', border: colors.redBorder, text: colors.redSoft },
+  armed: { bg: 'rgba(239, 68, 68, 0.9)', border: colors.red, text: colors.text },
+  resume: { bg: '#F1F4F8', border: 'transparent', text: '#0A0D12' },
+  on: { bg: colors.accentMuted, border: 'rgba(52, 211, 153, 0.42)', text: colors.accentBright },
 };
 
-/** Shows "Highlight saved · 3" for a moment each time the recorder stores one. */
-function useSavedHighlight(highlights: number): boolean {
-  const previous = useRef(highlights);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const added = highlights > previous.current;
-    previous.current = highlights;
-    if (!added) return;
-    setVisible(true);
-    const timer = setTimeout(() => setVisible(false), 2500);
-    return () => clearTimeout(timer);
-  }, [highlights]);
-  return visible;
-}
+/** The drawn face is 42 dp tall; the button around it is the full height a glove can hit. */
+const Key: React.FC<{
+  label: string;
+  tone?: Tone;
+  flex: number;
+  icon?: IconName | ((color: string) => React.ReactNode);
+  iconColor?: string;
+  busy?: boolean;
+  disabled?: boolean;
+  accessibilityLabel?: string;
+  checked?: boolean;
+  onPress: () => void;
+}> = ({ label, tone = 'plain', flex, icon, iconColor, busy, disabled, accessibilityLabel, checked, onPress }) => {
+  const { bg, border, text } = TONES[tone];
+  const wide = flex > 90;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || busy}
+      accessibilityRole={checked === undefined ? 'button' : 'switch'}
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: disabled || busy, busy, checked }}
+      style={[styles.key, { flex }]}
+    >
+      {({ pressed }) => (
+        <View style={[styles.face, { backgroundColor: bg, borderColor: border }, pressed && styles.pressed,
+          disabled && styles.disabled]}>
+          {busy ? <ActivityIndicator size="small" color={text} />
+            : typeof icon === 'function' ? icon(iconColor ?? text)
+              : icon ? <Ionicons name={icon} size={wide ? 17 : 16} color={iconColor ?? text} /> : null}
+          <Text style={[styles.text, wide && styles.wideText, { color: text }]} numberOfLines={1}
+            adjustsFontSizeToFit maxFontSizeMultiplier={1.1}>
+            {label}
+          </Text>
+        </View>
+      )}
+    </Pressable>
+  );
+};
 
-/** The only place ride controls live. Every state has the same height, so the map never jumps. */
+/** The only place ride controls live, identical over the dial and over the map. */
 export const RideDock: React.FC<RideDockProps> = ({
-  ready,
-  recorderState,
-  pauseReason,
-  pending,
-  saveFailed,
-  highlights,
-  bike,
-  recordingNote,
-  onOpenBike,
-  onStart,
-  onPause,
-  onResume,
-  onStayPaused,
-  onHighlight,
-  onFinish,
-  onKeepRide,
-  onDiscard,
+  ready, view, recorderState, pending, saveFailed, highlights, hud, bottomInset,
+  onToggleView, onToggleHud, onStart, onPause, onResume, onHighlight, onFinish, onKeepRide,
 }) => {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const highlightSaved = useSavedHighlight(highlights);
+  const [armed, setArmed] = useState(false);
   const locked = pending !== null;
-  const recording = recorderState === 'recording';
+  const paused = recorderState === 'paused';
 
-  const finish = (
-    <ActionButton
-      label="Finish"
-      icon="stop"
-      variant="danger"
-      size="lg"
-      disabled={locked}
-      onPress={onFinish}
-      style={styles.action}
-    />
+  useEffect(() => {
+    if (!armed) return;
+    if (!paused) {
+      setArmed(false);
+      return;
+    }
+    const timer = setTimeout(() => setArmed(false), CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [armed, paused]);
+
+  const flip = (
+    <Key key="view" flex={70} label={view === 'dial' ? 'Map' : 'Dial'}
+      icon={view === 'dial' ? 'map-outline' : 'speedometer-outline'}
+      accessibilityLabel={view === 'dial' ? 'Show map' : 'Show dial'} onPress={onToggleView} />
   );
 
-  let status: React.ReactNode;
-  let controls: React.ReactNode;
-  if (pending === 'stop') {
-    status = <Status color={colors.accent} text="Writing route and telemetry" />;
-    controls = <ActionButton label="Saving ride…" variant="primary" size="lg" busy onPress={onFinish} style={styles.action} />;
+  let keys: React.ReactNode;
+  if (pending === 'stop' || pending === 'discard') {
+    keys = <Key flex={296} label={pending === 'stop' ? 'Saving ride…' : 'Discarding…'} busy onPress={onFinish} />;
   } else if (recorderState === 'idle') {
-    status = (
-      <Pressable
-        onPress={onOpenBike}
-        hitSlop={8}
-        accessibilityRole="button"
-        accessibilityHint="Opens the bike connection in Garage"
-        style={({ pressed }) => [styles.notice, pressed && styles.dim]}
-      >
-        {bike.kind === 'busy' ? (
-          <ActivityIndicator size={12} color={NOTICE_COLORS.busy} />
-        ) : (
-          <View style={[styles.dot, { backgroundColor: NOTICE_COLORS[bike.kind] }]} />
-        )}
-        <Text style={styles.noticeText} numberOfLines={1} maxFontSizeMultiplier={1.15}>
-          {bike.text}
-        </Text>
-        {bike.kind === 'missing' && (
-          <Ionicons name="chevron-forward" size={14} color={colors.textMuted} />
-        )}
-      </Pressable>
+    keys = (
+      <>
+        {flip}
+        <Key flex={140} tone="start" label={ready ? 'Start Ride' : 'Preparing'} icon="play"
+          busy={!ready || pending === 'start'} onPress={onStart} />
+        <Key flex={70} label="HUD" tone={hud.visible ? 'on' : 'plain'} disabled={!hud.supported}
+          icon={(color) => <FloatHudIcon size={17} color={color} />} checked={hud.visible}
+          accessibilityLabel="Float HUD over other apps" onPress={onToggleHud} />
+      </>
     );
-    controls = (
-      <ActionButton
-        label={ready ? 'START RIDE' : 'PREPARING'}
-        variant="primary"
-        size="lg"
-        busy={!ready || pending === 'start'}
-        onPress={onStart}
-        style={styles.action}
-      />
+  } else if (recorderState === 'recording') {
+    keys = (
+      <>
+        {flip}
+        <Key flex={140} tone="gold" label="Highlight" icon="star" iconColor={colors.goldBright} disabled={locked}
+          accessibilityLabel={`Save highlight, ${highlights} so far`} onPress={onHighlight} />
+        <Key flex={70} label="Pause" icon="pause" disabled={locked} accessibilityLabel="Pause ride" onPress={onPause} />
+      </>
     );
   } else if (saveFailed) {
-    status = <Status icon="alert-circle" color={colors.red} text="Not saved yet. The ride is kept on this phone." />;
-    controls = (
+    keys = (
       <>
-        <ActionButton label="Retry save" variant="primary" size="lg" disabled={locked} onPress={onFinish} style={styles.action} />
-        <ActionButton label="Keep ride" size="lg" disabled={locked} onPress={onKeepRide} style={styles.action} />
-      </>
-    );
-  } else if (recording) {
-    status = highlightSaved ? (
-      <Status icon="star" color={colors.gold} text={`Highlight saved · ${highlights}`} />
-    ) : (
-      <Status pulse color={colors.red} text={recordingNote ? `Recording · ${recordingNote}` : 'Recording'} />
-    );
-    controls = (
-      <>
-        <ActionButton label="Pause" icon="pause" size="lg" disabled={locked} onPress={onPause} style={styles.action} />
-        <Pressable
-          onPress={onHighlight}
-          disabled={locked}
-          accessibilityRole="button"
-          accessibilityLabel={`Mark highlight, ${highlights} so far`}
-          style={({ pressed }) => [styles.star, pressed && styles.starPressed]}
-        >
-          <Ionicons name={highlights > 0 ? 'star' : 'star-outline'} size={26} color={colors.gold} />
-          {highlights > 0 && (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText} allowFontScaling={false}>
-                {highlights}
-              </Text>
-            </View>
-          )}
-        </Pressable>
-        {finish}
-      </>
-    );
-  } else if (pauseReason === 'auto') {
-    status = <Status icon="pause" color={colors.amber} filled text="Waiting for bike" detail="Resumes when it reconnects" />;
-    controls = (
-      <>
-        <ActionButton label="Stay paused" size="lg" disabled={locked} onPress={onStayPaused} style={styles.action} />
-        {finish}
+        <Key flex={148} tone="finish" label="Retry save" icon="refresh" disabled={locked} onPress={onFinish} />
+        <Key flex={148} tone="resume" label="Keep ride" disabled={locked} onPress={onKeepRide} />
       </>
     );
   } else {
-    status = <Status icon="pause" color={colors.amber} filled text={pending === 'discard' ? 'Discarding…' : 'Paused'} />;
-    controls = (
+    // Resume covers the spot Pause was in, so a double tap on Pause can never end a ride.
+    keys = (
       <>
-        <ActionButton label="Resume" icon="play" variant="primary" size="lg" disabled={locked} onPress={onResume} style={styles.action} />
-        {finish}
-        <Pressable
+        <Key flex={112} tone={armed ? 'armed' : 'finish'} label={armed ? 'Tap again to end' : 'Finish'}
+          icon={armed ? undefined : 'flag-outline'} disabled={locked}
+          accessibilityLabel={armed ? 'Tap again to end the ride' : 'Finish ride, needs two taps'}
           onPress={() => {
-            tapHaptic();
-            setMenuOpen(true);
-          }}
-          disabled={locked}
-          accessibilityRole="button"
-          accessibilityLabel="More ride options"
-          style={({ pressed }) => [styles.more, (pressed || locked) && styles.dim]}
-        >
-          <Ionicons name="ellipsis-horizontal" size={22} color={colors.text} />
-        </Pressable>
+            setArmed(!armed);
+            if (armed) onFinish();
+          }} />
+        <Key flex={176} tone="resume" label="Resume" icon="play" disabled={locked}
+          accessibilityLabel="Resume ride" onPress={onResume} />
       </>
     );
   }
 
   return (
-    <View style={styles.dock}>
-      <View style={styles.status}>{status}</View>
-      <View style={styles.actions}>{controls}</View>
-      <BottomSheet visible={menuOpen} onClose={() => setMenuOpen(false)} title="Paused ride">
-        <SheetRow
-          label="Discard ride"
-          detail="Deletes the route and telemetry recorded so far"
-          icon="trash-outline"
-          color={colors.red}
-          onPress={() => {
-            setMenuOpen(false);
-            onDiscard();
-          }}
-        />
-      </BottomSheet>
+    <View style={[styles.dock, { height: REACH_ABOVE + DOCK_HEIGHT + bottomInset }]}>
+      <View style={styles.bar} pointerEvents="none" />
+      <View style={styles.keys}>{keys}</View>
     </View>
   );
 };
 
-const Status: React.FC<{
-  color: string;
-  text: string;
-  detail?: string;
-  icon?: React.ComponentProps<typeof Ionicons>['name'];
-  pulse?: boolean;
-  filled?: boolean;
-}> = ({ color, text, detail, icon, pulse = false, filled = false }) => (
-  <View style={styles.notice} accessible accessibilityLiveRegion="polite">
-    <View style={[styles.notice, filled && styles.filled]}>
-      {pulse ? <PulseDot color={color} size={8} /> : icon ? <Ionicons name={icon} size={13} color={color} /> : null}
-      <Text
-        style={[styles.statusText, filled && { color }]}
-        numberOfLines={1}
-        maxFontSizeMultiplier={1.15}
-      >
-        {text}
-      </Text>
-    </View>
-    {detail ? (
-      <Text style={styles.noticeText} numberOfLines={1} maxFontSizeMultiplier={1.15}>
-        {detail}
-      </Text>
-    ) : null}
-  </View>
-);
+const FACE_HEIGHT = 42;
 
 const styles = StyleSheet.create({
-  dock: { padding: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.md, gap: spacing.md },
-  status: { height: 26, justifyContent: 'center' },
-  notice: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, height: 26, flexShrink: 1 },
-  noticeText: { color: colors.textSecondary, fontSize: 13, fontWeight: '500', flexShrink: 1 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  statusText: { color: colors.text, fontSize: 13, fontWeight: '700', flexShrink: 1 },
-  filled: { paddingHorizontal: spacing.md, borderRadius: radii.pill, backgroundColor: colors.amberMuted },
-  actions: { flexDirection: 'row', gap: spacing.sm, height: RIDE_CONTROL_HEIGHT },
-  action: { flex: 1, paddingHorizontal: spacing.md },
-  dim: { opacity: 0.5 },
-  star: {
-    width: RIDE_CONTROL_HEIGHT + 8,
-    height: RIDE_CONTROL_HEIGHT,
-    borderRadius: radii.xl,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceElevated,
+  dock: { paddingHorizontal: RIDE_MARGIN },
+  bar: {
+    position: 'absolute', top: REACH_ABOVE, left: RIDE_MARGIN, right: RIDE_MARGIN, height: DOCK_HEIGHT,
+    borderRadius: radii.md, borderWidth: 1, borderColor: colors.edge, backgroundColor: colors.dock,
   },
-  starPressed: { backgroundColor: colors.amberMuted },
-  more: {
-    width: 52,
-    height: RIDE_CONTROL_HEIGHT,
-    borderRadius: radii.xl,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceElevated,
+  keys: { flex: 1, flexDirection: 'row', paddingHorizontal: 4 },
+  key: { paddingHorizontal: 3, paddingTop: REACH_ABOVE + (DOCK_HEIGHT - FACE_HEIGHT) / 2 },
+  face: {
+    height: FACE_HEIGHT, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
+    paddingHorizontal: 6, borderRadius: 8, borderWidth: 1,
   },
-  badge: {
-    position: 'absolute',
-    top: 8,
-    right: 10,
-    minWidth: 20,
-    height: 20,
-    borderRadius: 10,
-    paddingHorizontal: 5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.gold,
-  },
-  badgeText: { color: colors.primaryText, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  pressed: { opacity: 0.65, transform: [{ scale: 0.98 }] },
+  disabled: { opacity: 0.4 },
+  text: { fontFamily: fonts.medium, fontSize: 14, flexShrink: 1 },
+  wideText: { fontFamily: fonts.semibold, fontSize: 15.5 },
 });

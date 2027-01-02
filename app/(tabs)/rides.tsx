@@ -3,134 +3,140 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Tex
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { MetricStrip } from '@/components/gauges/MetricStrip';
 import { MotorcycleIcon } from '@/components/icons/DiceyIcons';
-import { ActionButton, type IconName } from '@/components/live/shared';
-import { RideBadges, rideDate } from '@/components/rides/RideIdentity';
-import { RoutePreview } from '@/components/rides/RoutePreview';
-import {
-  convertDistance, convertSpeed, distanceUnitLabel, formatDuration, speedUnitLabel,
-} from '@/config/bikeProfile';
+import { ActionButton } from '@/components/live/shared';
+import { DARK_TILES } from '@/components/map/staticMap';
+import { rideDate, rideDay, SimulatedPill } from '@/components/rides/RideIdentity';
+import { FeaturedRouteMap, RouteThumbnail } from '@/components/rides/RoutePreview';
+import { StatTray } from '@/components/rides/StatTray';
+import { convertDistance, distanceUnitLabel, shortDuration } from '@/config/bikeProfile';
 import { useAppState } from '@/state/AppContext';
-import { hasMeasuredObdSpeed } from '@/telemetry/rideStats';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, heading, numeral, screenTitle } from '@/theme/typography';
+import { body, fonts, heading, label, numeral, screenTitle } from '@/theme/typography';
 import type { RideSummary, UnitSystem } from '@/types';
 
-function Peak({ icon, color, value, unit, label }: {
-  icon: IconName;
-  color: string;
-  value: string;
-  unit?: string;
-  label: string;
-}) {
-  return (
-    <View style={styles.peak} accessible accessibilityLabel={`${label} ${value} ${unit ?? ''}`}>
-      <Ionicons name={icon} size={14} color={color} />
-      <Text style={styles.peakValue}>{value}{unit && <Text style={styles.unit}> {unit}</Text>}</Text>
+const open = (ride: RideSummary) => router.push(`/ride/${ride.id}`);
+
+function Stars({ count }: { count: number | undefined }) {
+  return count ? (
+    <View style={styles.stars} accessible accessibilityLabel={`${count} ${count === 1 ? 'highlight' : 'highlights'}`}>
+      <Ionicons name="star" size={12} color={colors.gold} />
+      <Text style={styles.starCount}>{count}</Text>
     </View>
-  );
+  ) : null;
 }
 
-function RideCard({ ride, units }: { ride: RideSummary; units: UnitSystem }) {
-  const { stats } = ride;
-  const bike = hasMeasuredObdSpeed(stats);
+/** The latest ride, on the roads it was ridden. */
+const FeaturedRide = memo(function FeaturedRide({ ride, units }: { ride: RideSummary; units: UnitSystem }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityHint="Opens ride analysis"
-      onPress={() => router.push(`/ride/${ride.id}`)}
+    <Pressable accessibilityRole="button" accessibilityLabel={`Latest ride, ${ride.title}`}
+      accessibilityHint="Opens ride analysis" onPress={() => open(ride)}
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
+      <FeaturedRouteMap ride={ride} />
       <View style={styles.identity}>
-        <Text style={styles.title} numberOfLines={2}>{ride.title}</Text>
-        <Text style={styles.date}>{rideDate(ride.startedAt)}</Text>
+        <View style={styles.line}>
+          <Text style={styles.featureTitle} numberOfLines={1}>{ride.title}</Text>
+          <SimulatedPill ride={ride} />
+        </View>
+        <View style={styles.line}>
+          <Text style={styles.date} numberOfLines={1}>{rideDate(ride.startedAt)}</Text>
+          <Stars count={ride.stats.highlightCount} />
+        </View>
       </View>
-      <RoutePreview route={ride.routePreview} />
-      <MetricStrip metrics={[
-        { label: 'Distance', value: convertDistance(stats.distanceKm, units).toFixed(1), unit: distanceUnitLabel(units) },
-        { label: 'Duration', value: formatDuration(stats.durationMs) },
-        {
-          label: 'Top speed', unit: speedUnitLabel(units),
-          value: bike ? convertSpeed(stats.topSpeedKmh, units).toFixed(0) : '—',
-        },
-      ]} />
-      <View style={styles.peaks}>
-        {bike && <Peak icon="arrow-up" color={colors.green} label="Peak acceleration" value={stats.maxAccelG.toFixed(2)} unit="G" />}
-        {bike && <Peak icon="arrow-down" color={colors.red} label="Peak braking" value={stats.maxDecelG.toFixed(2)} unit="G" />}
-        {stats.avgHeartRateBpm != null && (
-          <Peak icon="heart" color={colors.hr} label="Average and maximum heart rate" unit="bpm"
-            value={`${stats.avgHeartRateBpm.toFixed(0)} / ${stats.maxHeartRateBpm?.toFixed(0) ?? '—'}`} />
-        )}
-        {!!stats.highlightCount && (
-          <Peak icon="star" color={colors.gold} label="Highlights" value={String(stats.highlightCount)} />
-        )}
+      <View style={styles.hairline}>
+        <StatTray stats={ride.stats} units={units} />
       </View>
-      <RideBadges ride={ride} />
     </Pressable>
   );
-}
+});
+
+/** Rows share one container: the first and last ones round its corners. */
+const RideRow = memo(function RideRow({ ride, units, first, last }: {
+  ride: RideSummary;
+  units: UnitSystem;
+  first: boolean;
+  last: boolean;
+}) {
+  const { stats } = ride;
+  const facts = [
+    `${convertDistance(stats.distanceKm, units).toFixed(1)} ${distanceUnitLabel(units)}`,
+    shortDuration(stats.durationMs),
+  ];
+  return (
+    <Pressable accessibilityRole="button" accessibilityHint="Opens ride analysis" onPress={() => open(ride)}
+      style={({ pressed }) => [styles.row, first && styles.firstRow, last && styles.lastRow, pressed && styles.rowPressed]}>
+      <RouteThumbnail route={ride.routePreview} />
+      <View style={styles.flex}>
+        <View style={styles.line}>
+          <Text style={styles.rowTitle} numberOfLines={1}>{ride.title}</Text>
+          <SimulatedPill ride={ride} />
+          <Text style={styles.rowDate} numberOfLines={1}>{rideDay(ride.startedAt)}</Text>
+        </View>
+        <View style={styles.facts}>
+          <Text style={styles.fact}>{facts.join('  ·  ')}</Text>
+          {!!stats.highlightCount && <Text style={styles.fact}>·</Text>}
+          <Stars count={stats.highlightCount} />
+        </View>
+      </View>
+    </Pressable>
+  );
+});
 
 function EmptyHistory() {
   return (
     <View style={styles.empty}>
-      <MotorcycleIcon size={64} color={colors.accent} strokeWidth={1.2} />
-      <Text style={styles.title}>No saved rides yet</Text>
-      <Text style={styles.body}>Finish a ride to see its route and telemetry here.</Text>
-      <ActionButton label="Go to Record" variant="primary" style={styles.button}
-        onPress={() => router.navigate('/')} />
+      <MotorcycleIcon size={60} color={colors.textMuted} strokeWidth={1.1} />
+      <Text style={styles.featureTitle}>No saved rides yet</Text>
+      <Text style={styles.emptyText}>Finish a ride to see its route and telemetry here.</Text>
+      <ActionButton label="Go to Ride" variant="primary" style={styles.button} onPress={() => router.navigate('/')} />
     </View>
   );
 }
 
-/** Hours read better than a ticking clock once rides add up. */
-function totalTime(ms: number): { value: string; unit: string } {
-  const minutes = Math.round(ms / 60_000);
-  return minutes < 60 ? { value: String(minutes), unit: 'min' } : { value: (minutes / 60).toFixed(1), unit: 'h' };
-}
-
-/** Lifetime figures from real rides. Sample and demo rides never count. */
+/** Lifetime total of real rides. Sample and demo rides never count. */
 function Totals({ rides, units }: { rides: RideSummary[]; units: UnitSystem }) {
-  const real = rides.filter(ride => !ride.isSample && !ride.isDemo);
-  if (!real.length) {
-    return (
-      <Text style={styles.note}>
-        Only simulated rides so far. Your totals start with your first real ride.
-      </Text>
-    );
-  }
-  const distance = real.reduce((sum, ride) => sum + ride.stats.distanceKm, 0);
-  const time = totalTime(real.reduce((sum, ride) => sum + ride.stats.durationMs, 0));
-  const withBike = real.filter(ride => hasMeasuredObdSpeed(ride.stats));
-  const top = Math.max(0, ...withBike.map(ride => ride.stats.topSpeedKmh));
+  const real = rides.filter((ride) => !ride.isSample && !ride.isDemo);
+  const km = real.reduce((sum, ride) => sum + ride.stats.distanceKm, 0);
   return (
-    <MetricStrip style={styles.totals} metrics={[
-      { label: 'Rides', value: String(real.length) },
-      { label: 'Dist', value: convertDistance(distance, units).toFixed(0), unit: distanceUnitLabel(units) },
-      { label: 'Top', value: withBike.length ? convertSpeed(top, units).toFixed(0) : '—', unit: speedUnitLabel(units) },
-      { label: 'Time', ...time },
-    ]} />
+    <Text style={styles.totals} numberOfLines={1}>
+      {real.length
+        ? `${real.length} ${real.length === 1 ? 'ride' : 'rides'} · ${Math.round(convertDistance(km, units)).toLocaleString('en-US')} ${distanceUnitLabel(units)}`
+        : 'Simulated rides only'}
+    </Text>
   );
 }
 
-const History = memo(function History({ rides, units, loading, refresh }: {
+const Logbook = memo(function Logbook({ rides, units, loading, refresh }: {
   rides: RideSummary[];
   units: UnitSystem;
   loading: boolean;
   refresh: () => Promise<void>;
 }) {
   // A pull to refresh can also return the recorder's open database row.
-  const saved = useMemo(() => rides.filter(ride => ride.endedAt !== null), [rides]);
+  const saved = useMemo(() => rides.filter((ride) => ride.endedAt !== null), [rides]);
+  const [latest] = saved;
+  const earlier = useMemo(() => saved.slice(1), [saved]);
   return (
     <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
-      <FlatList data={saved} keyExtractor={ride => ride.id} contentContainerStyle={styles.list}
+      <FlatList data={earlier} keyExtractor={(ride) => ride.id} contentContainerStyle={styles.list}
+        showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={loading && saved.length > 0} onRefresh={refresh}
-          colors={[colors.accent]} tintColor={colors.accent} progressBackgroundColor={colors.surface} />}
+          colors={[colors.accent]} tintColor={colors.accent} progressBackgroundColor={colors.surfaceElevated} />}
         ListHeaderComponent={
           <View style={styles.header}>
-            <Text accessibilityRole="header" style={styles.heading}>Rides</Text>
-            {saved.length > 0 && <Totals rides={saved} units={units} />}
+            <View style={styles.titleRow}>
+              <Text accessibilityRole="header" style={styles.heading}>Rides</Text>
+              {saved.length > 0 && <Totals rides={saved} units={units} />}
+            </View>
+            {latest ? <FeaturedRide ride={latest} units={units} />
+              : loading ? <ActivityIndicator color={colors.accent} /> : <EmptyHistory />}
+            {earlier.length > 0 && <Text style={styles.section} accessibilityRole="header">Earlier</Text>}
           </View>
         }
-        renderItem={({ item }) => <RideCard ride={item} units={units} />}
-        ListEmptyComponent={loading ? <ActivityIndicator color={colors.accent} /> : <EmptyHistory />}
+        renderItem={({ item, index }) => (
+          <RideRow ride={item} units={units} first={index === 0} last={index === earlier.length - 1} />
+        )}
+        ListFooterComponent={earlier.length > 0 ? <Text style={styles.credit}>{DARK_TILES.attribution}</Text> : null}
       />
     </SafeAreaView>
   );
@@ -138,34 +144,42 @@ const History = memo(function History({ rides, units, loading, refresh }: {
 
 export default function RidesScreen() {
   const { rides, settings, ridesLoading, refreshRides } = useAppState();
-  return <History rides={rides} units={settings.unitSystem} loading={ridesLoading} refresh={refreshRides} />;
+  return <Logbook rides={rides} units={settings.unitSystem} loading={ridesLoading} refresh={refreshRides} />;
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  list: {
-    width: '100%', maxWidth: 720, alignSelf: 'center', padding: spacing.lg, gap: spacing.lg, paddingBottom: 40,
-  },
-  header: { gap: spacing.lg },
+  flex: { flex: 1 },
+  list: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl },
+  header: { gap: spacing.md, paddingTop: spacing.md },
+  titleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.md },
   heading: screenTitle,
+  totals: { ...numeral, flexShrink: 1, color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 14 },
   card: {
-    backgroundColor: colors.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border,
-    padding: spacing.lg, gap: spacing.lg,
+    borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden',
   },
-  totals: {
-    backgroundColor: colors.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border,
-    padding: spacing.lg,
+  identity: { paddingHorizontal: 14, paddingBottom: 12, gap: 2, marginTop: -6 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  featureTitle: { ...heading, flex: 1, fontSize: 19, fontFamily: fonts.medium },
+  date: { flex: 1, color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 14, fontVariant: ['tabular-nums'] },
+  hairline: { borderTopWidth: 1, borderTopColor: colors.border },
+  stars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  starCount: { ...numeral, color: colors.gold, fontSize: 14 },
+  section: { ...label, textTransform: 'none', letterSpacing: 0, fontSize: 14, paddingTop: spacing.sm, paddingBottom: 2 },
+  row: {
+    flexDirection: 'row', alignItems: 'center', gap: 13, padding: 10, backgroundColor: colors.surface,
+    borderWidth: 1, borderTopWidth: 0, borderColor: colors.border,
   },
-  note: body,
-  identity: { gap: 3 },
-  title: heading,
-  date: { color: colors.textSecondary, fontSize: 13 },
-  peaks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.lg, rowGap: spacing.sm },
-  peak: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  peakValue: { ...numeral, fontSize: 13 },
-  unit: { color: colors.textMuted, fontSize: 11, fontWeight: '600' },
+  firstRow: { borderTopWidth: 1, borderTopLeftRadius: radii.lg, borderTopRightRadius: radii.lg, marginTop: spacing.sm },
+  lastRow: { borderBottomLeftRadius: radii.lg, borderBottomRightRadius: radii.lg },
+  rowPressed: { backgroundColor: colors.surfaceElevated },
+  rowTitle: { flexShrink: 1, flexGrow: 1, color: colors.text, fontFamily: fonts.medium, fontSize: 16 },
+  rowDate: { flexShrink: 0, color: colors.textMuted, fontFamily: fonts.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  facts: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 4 },
+  fact: { ...numeral, color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 14 },
+  credit: { color: colors.textMuted, fontFamily: fonts.regular, fontSize: 10, textAlign: 'right', paddingTop: spacing.sm },
   empty: { alignItems: 'center', padding: spacing.xxl, gap: spacing.md, marginTop: spacing.xxl },
-  body: { ...body, fontSize: 15, lineHeight: 22, textAlign: 'center' },
+  emptyText: { ...body, fontSize: 15, lineHeight: 22, textAlign: 'center' },
   button: { marginTop: spacing.md, paddingHorizontal: spacing.xxxl },
-  pressed: { opacity: 0.72 },
+  pressed: { opacity: 0.8 },
 });

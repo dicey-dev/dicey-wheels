@@ -50,6 +50,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   mapStyle: 'dark',
   keepScreenAwake: true,
   shiftLightEnabled: true,
+  autoHudEnabled: false,
   watchMirrorEnabled: true,
   autoConnectWatch: true,
   lastWatchId: null,
@@ -163,6 +164,14 @@ export function formatDuration(ms: number): string {
     return `${hours}:${pad(mins)}:${pad(secs)}`;
   }
   return `${pad(mins)}:${pad(secs)}`;
+}
+
+/** "1h 12m", "41m" or "48s": how long a finished ride took, not a running clock. */
+export function shortDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
 
 export function formatGear(gear: number | null | undefined): string {

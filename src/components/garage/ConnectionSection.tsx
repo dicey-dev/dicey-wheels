@@ -1,5 +1,5 @@
 import { memo, useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { isAvailable } from '@modules/obd-bluetooth';
 import { MotorcycleIcon } from '@/components/icons/DiceyIcons';
@@ -7,19 +7,25 @@ import { ActionButton } from '@/components/live/shared';
 import { obdManager } from '@/obd/obdManager';
 import type { AppContextValue } from '@/state/AppContext';
 import { colors, spacing } from '@/theme/colors';
-import { body, heading, label, numeral } from '@/theme/typography';
+import { body, fonts, label, numeral } from '@/theme/typography';
 import type { BluetoothDeviceInfo, ObdConnectionState, PermissionStatusReport } from '@/types';
 import { DeviceRow } from './DeviceRow';
-import { saveSettings, Section, SettingRow, ToggleRow } from './ui';
+import { HubRow } from './HubRow';
+import { Disclosure, Rows, saveSettings, SettingRow, Steps, ToggleRow } from './ui';
 
 const STATUS: Record<ObdConnectionState, { text: string; color: string }> = {
   connected: { text: 'Connected', color: colors.green },
-  disconnected: { text: 'Not connected', color: colors.textSecondary },
-  error: { text: 'Link lost', color: colors.red },
-  scanning: { text: 'Scanning…', color: colors.cyan },
-  connecting: { text: 'Connecting…', color: colors.cyan },
-  initializing: { text: 'Talking to the ECU…', color: colors.cyan },
+  disconnected: { text: 'Not connected', color: colors.textMuted },
+  error: { text: 'Link lost', color: colors.warning },
+  scanning: { text: 'Scanning…', color: colors.accentBright },
+  connecting: { text: 'Connecting…', color: colors.accentBright },
+  initializing: { text: 'Talking to the ECU…', color: colors.accentBright },
 };
+const HOOKUP = [
+  'With the ignition off, locate the red 6-pin Euro 5 connector under the seat.',
+  'Attach the 6-pin to 16-pin adapter, then plug in your Bluetooth OBD-II adapter.',
+  'Turn the ignition on. Pair Classic adapters in Android Bluetooth settings, or scan here for BLE. Tap your adapter to connect.',
+];
 const TRANSPORTS = { classic: 'Bluetooth Classic', ble: 'Bluetooth LE', simulator: 'Simulated telemetry' };
 const CHECKS = [
   ['bluetoothEnabled', 'Bluetooth on'], ['bluetoothScan', 'Bluetooth scan'],
@@ -53,13 +59,15 @@ type ConnectionProps = Pick<AppContextValue,
   'requestBluetoothPermissions' | 'connectDevice' | 'disconnectObd'
 > & {
   voltage: number | null;
+  open: boolean;
+  onToggle: () => void;
   /** A demo ride must not turn into a real one halfway, or the other way round. */
   rideActive: boolean;
 };
 
 export const ConnectionSection = memo(function ConnectionSection({
   settings, updateSettings, obdState, obdDevice, ecuInfo, autoConnectStatus, voltage,
-  requestBluetoothPermissions, connectDevice, disconnectObd, rideActive,
+  requestBluetoothPermissions, connectDevice, disconnectObd, rideActive, open, onToggle,
 }: ConnectionProps) {
   const [permissions, setPermissions] = useState<PermissionStatusReport | null>(null);
   const [paired, setPaired] = useState<BluetoothDeviceInfo[]>([]);
@@ -167,6 +175,8 @@ export const ConnectionSection = memo(function ConnectionSection({
   };
 
   const { text, color } = STATUS[obdState];
+  const status = demo ? 'Demo running' : connected && obdDevice ? `Connected · ${obdDevice.name}`
+    : obdState === 'disconnected' && autoConnectStatus ? autoConnectStatus : text;
   const details = [
     ['Protocol', ecuInfo?.protocol],
     ['VIN', ecuInfo?.vin],
@@ -178,80 +188,73 @@ export const ConnectionSection = memo(function ConnectionSection({
     ? settings.lastDeviceName : null;
 
   return (
-    <Section title="Motorcycle">
-      <View style={styles.block}>
-        <View style={styles.hero}>
-          <View style={styles.emblem}>
-            {changing || scanning ? <ActivityIndicator color={color} /> : <MotorcycleIcon size={32} color={color} strokeWidth={1.5} />}
-          </View>
-          <View style={styles.flex}>
-            <Text style={[styles.status, { color }]} accessibilityLiveRegion="polite">{demo ? 'Demo running' : text}</Text>
-            <Text style={styles.body} numberOfLines={2}>
-              {obdDevice ? `${obdDevice.name} · ${TRANSPORTS[obdDevice.transport]}`
-                : 'Pick your adapter below with the ignition on'}
-            </Text>
-          </View>
-        </View>
-        {connected && details.map(([name, value]) => (
-          <View style={styles.detail} key={name}>
-            <Text style={styles.body}>{name}</Text>
-            <Text selectable style={styles.readout}>{value}</Text>
-          </View>
-        ))}
-        {connected && (
-          <ActionButton label="Disconnect" onPress={() => void disconnect()} disabled={busy || (demo && rideActive)}
-            busy={pending === 'disconnect'} />
-        )}
-      </View>
-
-      <ToggleRow label="Auto-connect" value={settings.autoReconnect}
-        detail={settings.autoReconnect
-          ? autoConnectStatus ?? (remembered ? `Reconnects to ${remembered} when the ignition turns on` : 'Connect an adapter once and it is remembered')
-          : 'Off. Connect here before each ride.'}
-        detailColor={settings.autoReconnect && autoConnectStatus ? colors.accent : undefined}
-        onChange={autoReconnect => saveSettings(updateSettings, { autoReconnect })} />
-
-      {!connected && (
-        <View style={styles.block}>
-          <View style={styles.listHeader}>
-            <Text style={styles.kicker}>Paired adapters</Text>
-            <Text accessibilityRole="button" style={[styles.link, (!isAvailable || busy) && styles.dim]}
-              onPress={!isAvailable || busy || refreshing ? undefined : () => void refresh(true)}>
-              {refreshing ? 'Refreshing…' : 'Refresh'}
-            </Text>
-          </View>
-          {paired.length ? (
-            <View><DeviceList devices={paired} busy={busy} pending={pending} onSelect={device => void connect(device)} /></View>
-          ) : (
-            <Text style={styles.body}>
-              {isAvailable ? 'None yet. Pair a Classic adapter in Android settings, or scan for BLE.'
-                : 'Bluetooth needs the Android build. The simulator under Advanced works anywhere.'}
-            </Text>
-          )}
-          {nearby !== null && (
-            <View>
-              <Text style={styles.kicker}>{scanning ? 'Searching nearby…' : 'Nearby'}</Text>
-              {!scanning && !nearby.length && (
-                <Text style={styles.body}>Nothing found. Check that the adapter has power and scan again.</Text>
-              )}
-              <DeviceList devices={nearby} busy={busy} pending={pending} onSelect={device => void connect(device)} />
+    <HubRow icon={<MotorcycleIcon size={26} color={colors.textSecondary} strokeWidth={1.5} />} title="Bike connection"
+      status={status} color={color} open={open} onPress={onToggle}>
+      <Rows>
+        {(obdDevice || connected) && <View style={styles.block}>
+          {obdDevice && <Text style={styles.body}>{`${obdDevice.name} · ${TRANSPORTS[obdDevice.transport]}`}</Text>}
+          {connected && details.map(([name, value]) => (
+            <View style={styles.detail} key={name}>
+              <Text style={styles.body}>{name}</Text>
+              <Text selectable style={styles.readout}>{value}</Text>
             </View>
+          ))}
+          {connected && (
+            <ActionButton label="Disconnect" onPress={() => void disconnect()} disabled={busy || (demo && rideActive)}
+              busy={pending === 'disconnect'} />
           )}
-          <ActionButton label={scanning ? 'Stop scan' : 'Scan for adapters'} variant={scanning ? 'secondary' : 'primary'}
-            onPress={() => void toggleScan()} disabled={!isAvailable || busy} busy={stopping} />
-        </View>
-      )}
+        </View>}
 
-      {isAvailable && permissions && (
-        <SettingRow label="Android permissions"
-          detail={missing.length ? `Off: ${missing.join(', ')}` : 'All allowed'}
-          detailColor={missing.length ? colors.amber : colors.green}>
-          {missing.length > 0 && (
-            <ActionButton label="Allow" onPress={() => void request()} busy={requesting} disabled={busy || scanning} />
-          )}
-        </SettingRow>
-      )}
-    </Section>
+        <ToggleRow label="Auto-connect" value={settings.autoReconnect}
+          detail={settings.autoReconnect
+            ? autoConnectStatus ?? (remembered ? `Reconnects to ${remembered} when the ignition turns on` : 'Connect an adapter once and it is remembered')
+            : 'Off. Connect here before each ride.'}
+          detailColor={settings.autoReconnect && autoConnectStatus ? colors.accent : undefined}
+          onChange={autoReconnect => saveSettings(updateSettings, { autoReconnect })} />
+
+        {!connected && (
+          <View style={styles.block}>
+            <View style={styles.listHeader}>
+              <Text style={styles.kicker}>Paired adapters</Text>
+              <Text accessibilityRole="button" style={[styles.link, (!isAvailable || busy) && styles.dim]}
+                onPress={!isAvailable || busy || refreshing ? undefined : () => void refresh(true)}>
+                {refreshing ? 'Refreshing…' : 'Refresh'}
+              </Text>
+            </View>
+            {paired.length ? (
+              <View><DeviceList devices={paired} busy={busy} pending={pending} onSelect={device => void connect(device)} /></View>
+            ) : (
+              <Text style={styles.body}>
+                {isAvailable ? 'None yet. Pair a Classic adapter in Android settings, or scan for BLE.'
+                  : 'Bluetooth needs the Android build. The bike simulator in settings works anywhere.'}
+              </Text>
+            )}
+            {nearby !== null && (
+              <View>
+                <Text style={styles.kicker}>{scanning ? 'Searching nearby…' : 'Nearby'}</Text>
+                {!scanning && !nearby.length && (
+                  <Text style={styles.body}>Nothing found. Check that the adapter has power and scan again.</Text>
+                )}
+                <DeviceList devices={nearby} busy={busy} pending={pending} onSelect={device => void connect(device)} />
+              </View>
+            )}
+            <ActionButton label={scanning ? 'Stop scan' : 'Scan for adapters'} variant={scanning ? 'secondary' : 'primary'}
+              onPress={() => void toggleScan()} disabled={!isAvailable || busy} busy={stopping} />
+          </View>
+        )}
+
+        {isAvailable && permissions && (
+          <SettingRow label="Android permissions"
+            detail={missing.length ? `Off: ${missing.join(', ')}` : 'All allowed'}
+            detailColor={missing.length ? colors.warning : colors.green}>
+            {missing.length > 0 && (
+              <ActionButton label="Allow" onPress={() => void request()} busy={requesting} disabled={busy || scanning} />
+            )}
+          </SettingRow>
+        )}
+        <Disclosure label="6-pin OBD-II hookup guide"><Steps steps={HOOKUP} /></Disclosure>
+      </Rows>
+    </HubRow>
   );
 });
 
@@ -259,16 +262,10 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   dim: { opacity: 0.4 },
   block: { gap: spacing.md, paddingVertical: spacing.lg },
-  hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
-  emblem: {
-    width: 56, height: 56, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: colors.surfaceElevated,
-  },
-  status: heading,
   body,
   detail: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.lg },
   readout: { ...numeral, flex: 1, textAlign: 'right', fontSize: 13 },
   listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   kicker: label,
-  link: { color: colors.accentBright, fontSize: 13, fontWeight: '600', paddingVertical: spacing.sm },
+  link: { color: colors.accentBright, fontSize: 13, fontFamily: fonts.medium, paddingVertical: spacing.sm },
 });

@@ -52,7 +52,10 @@ class ObdBluetoothModule : Module() {
       ))
     },
     onBattery = { sendEvent("onWatchBattery", mapOf("pct" to it)) },
-    onCompanionReady = { sendEvent("onWatchState", mapOf("state" to "connected", "message" to null, "companion" to true)) },
+    onCompanionReady = {
+      RideRecordingService.dropWatchMirror()
+      sendEvent("onWatchState", mapOf("state" to "connected", "message" to null, "companion" to true))
+    },
     onCompanionAction = { action ->
       sendEvent("onWatchRideAction", mapOf("action" to action, "state" to "companion"))
     }
@@ -165,7 +168,7 @@ class ObdBluetoothModule : Module() {
     }
 
     AsyncFunction("updateRideNotification") { title: String, subtitle: String, state: String, watchMirror: Boolean ->
-      RideRecordingService.update(title, subtitle, state, watchMirror)
+      RideRecordingService.update(title, subtitle, state, shouldMirrorToWatch(watchMirror, watch.isCompanionReady))
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("updateWatchTelemetry") { data: Map<String, Any?> ->

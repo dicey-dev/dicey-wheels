@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { GRAVITY_MS2 } from '@/config/bikeProfile';
 import { colors, radii, spacing } from '@/theme/colors';
-import { label as labelText, numeral } from '@/theme/typography';
+import { fonts, label as labelText, numeral } from '@/theme/typography';
 
 export interface TelemetryCardProps {
   label: string;
@@ -150,7 +150,7 @@ const styles = StyleSheet.create({
   value: { ...numeral, fontSize: 20 },
   valueBoxed: { fontSize: 30, letterSpacing: -0.6 },
   missing: { color: colors.textMuted },
-  unit: { color: colors.textMuted, fontSize: 13, fontWeight: '600', letterSpacing: 0 },
+  unit: { color: colors.textMuted, fontSize: 13, fontFamily: fonts.medium, letterSpacing: 0 },
   track: {
     height: 4,
     borderRadius: 2,
@@ -159,7 +159,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   fill: { height: '100%', borderRadius: 2 },
-  subtitle: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
+  subtitle: { color: colors.textMuted, fontSize: 12, fontFamily: fonts.medium },
   g: { gap: spacing.sm },
   gTrack: { height: 8, borderRadius: 4, backgroundColor: colors.surfaceHighlight, overflow: 'hidden' },
   gFill: { position: 'absolute', top: 0, bottom: 0 },
@@ -173,7 +173,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.text,
   },
   gLabels: { flexDirection: 'row', alignItems: 'center' },
-  gSide: { flex: 1, color: colors.textSecondary, fontSize: 12, fontWeight: '600' },
+  gSide: { flex: 1, color: colors.textSecondary, fontSize: 12, fontFamily: fonts.medium },
   gPeak: { color: colors.textMuted, fontVariant: ['tabular-nums'] },
   gRight: { textAlign: 'right' },
   gValue: { ...numeral, fontSize: 18 },

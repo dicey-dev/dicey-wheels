@@ -3,8 +3,10 @@ import { computeRideStats } from '@/telemetry/rideStats';
 import type { RideDetail, TelemetrySample } from '@/types';
 import {
   buildNormalizedRoute,
+  buildProfileBars,
   buildShareCaption,
   buildShareCardSpec,
+  PROFILE_BAR_COUNT,
   type ShareCardOptions,
 } from '../shareCard';
 
@@ -94,8 +96,8 @@ describe('shareCard', () => {
     expect(spec.stats.some((s) => s.key === 'topSpeed')).toBe(false);
     expect(spec.stats.some((s) => s.key === 'avgSpeed')).toBe(false);
     expect(spec.secondaryPills.some((s) => s.key === 'accel' || s.key === 'brake')).toBe(false);
-    // Heatmap gracefully falls back to glacial cyan when speed is unmeasured
-    expect(spec.routePoints.every((p) => p.color === '#38BDF8')).toBe(true);
+    // Heatmap gracefully falls back to emerald when speed is unmeasured
+    expect(spec.routePoints.every((p) => p.color === '#34D399')).toBe(true);
     expect(spec.caption).not.toContain('km/h');
   });
 
@@ -124,5 +126,62 @@ describe('shareCard', () => {
     const spec = buildShareCardSpec(noGps, { ...DEFAULT_OPTS, style: 'transparent' });
     expect(spec.routePoints).toEqual([]);
     expect(spec.backgroundPhotoUri).toBeNull();
+  });
+
+  it('places every route point on the real map and frames them all', () => {
+    const { routePoints, mapBounds } = buildShareCardSpec(sampleRide, DEFAULT_OPTS);
+    expect(mapBounds).not.toBeNull();
+    for (const { lat, lon } of routePoints) {
+      expect(lat).toBeGreaterThanOrEqual(mapBounds!.minLat);
+      expect(lat).toBeLessThanOrEqual(mapBounds!.maxLat);
+      expect(lon).toBeGreaterThanOrEqual(mapBounds!.minLon);
+      expect(lon).toBeLessThanOrEqual(mapBounds!.maxLon);
+    }
+    const first = sampleRide.samples.find((s) => s.latitude !== null)!;
+    expect(routePoints[0].lat).toBeCloseTo(first.latitude!, 4);
+    expect(routePoints[0].lon).toBeCloseTo(first.longitude!, 4);
+    expect(buildShareCardSpec({ ...sampleRide, samples: [] }, DEFAULT_OPTS).mapBounds).toBeNull();
+  });
+
+  it('draws 42 pace bars, and elevation instead once top speed is hidden', () => {
+    const pace = buildShareCardSpec(sampleRide, DEFAULT_OPTS);
+    expect(pace.profileBars).toHaveLength(PROFILE_BAR_COUNT);
+    expect(PROFILE_BAR_COUNT).toBe(42);
+    expect(pace.profileLabel).toBe('PACE PROFILE');
+    expect(Math.max(...pace.profileBars!.map((b) => b.norm))).toBe(1);
+    for (const { norm, color } of pace.profileBars!) {
+      expect(norm).toBeGreaterThanOrEqual(0);
+      expect(norm).toBeLessThanOrEqual(1);
+      expect(color).toMatch(/^#[0-9a-f]{6}$/i);
+    }
+
+    const hidden = buildShareCardSpec(sampleRide, { ...DEFAULT_OPTS, hideTopSpeed: true });
+    expect(hidden.profileBars).toHaveLength(42);
+    expect(hidden.profileLabel).toBe('ELEVATION PROFILE');
+    expect(hidden.profileBars!.map((b) => b.norm)).not.toEqual(pace.profileBars!.map((b) => b.norm));
+  });
+
+  it('gives each bar an equal share of the distance, not of the time', () => {
+    const at = (distanceKm: number, speedKmh: number, i: number): TelemetrySample => ({
+      ...sampleRide.samples[0], distanceKm, speedKmh, obdSpeedKmh: speedKmh, elapsedMs: i * 1000,
+    });
+    // Nine samples crawling through the first kilometre, one at speed in the second.
+    const samples = [...Array.from({ length: 9 }, (_, i) => at(i / 9, 20, i)), at(2, 80, 9)];
+    const { bars } = buildProfileBars(samples, 'heatmap', true, 2);
+    expect(bars.map((b) => b.norm)).toEqual([0.25, 1]);
+  });
+
+  it('falls back to elevation without bike speed, and to no strip without either', () => {
+    expect(buildShareCardSpec(makeRouteOnlyRide(), DEFAULT_OPTS).profileLabel).toBe('ELEVATION PROFILE');
+    const bare = sampleRide.samples.map((s) => ({ ...s, altitudeM: null }));
+    expect(buildProfileBars(bare, 'heatmap', false)).toEqual({ bars: [] });
+  });
+
+  it('keeps the bars in the chosen route colour', () => {
+    const colors = (routeColorMode: ShareCardOptions['routeColorMode']) => new Set(
+      buildShareCardSpec(sampleRide, { ...DEFAULT_OPTS, routeColorMode }).profileBars!.map((b) => b.color));
+    expect([...colors('cyan')]).toEqual(['#34D399']);
+    expect([...colors('white')]).toEqual(['#F8FAFC']);
+    expect(colors('heatmap').size).toBeGreaterThan(3);
   });
 });

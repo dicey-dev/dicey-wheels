@@ -3,7 +3,7 @@ import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'rea
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radii, spacing } from '@/theme/colors';
-import { body, heading } from '@/theme/typography';
+import { body, fonts, heading } from '@/theme/typography';
 import type { IconName } from './shared';
 
 /** Short list of choices, reachable with a thumb. Tapping outside or Back closes it. */
@@ -124,7 +124,7 @@ const styles = StyleSheet.create({
   rowSelected: { backgroundColor: colors.accentMuted },
   pressed: { opacity: 0.7 },
   rowText: { flex: 1 },
-  rowLabel: { fontSize: 15, fontWeight: '600' },
-  rowLabelSelected: { fontWeight: '700' },
+  rowLabel: { fontSize: 15, fontFamily: fonts.medium },
+  rowLabelSelected: { fontFamily: fonts.semibold },
   rowDetail: { ...body, fontSize: 12, lineHeight: 17 },
 });
